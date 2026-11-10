@@ -1,0 +1,100 @@
+# WB Smarthome for Home Assistant
+
+Native Home Assistant integration for Whirlingbits devices with the
+[WB Smarthome local API](https://gitlab.whirlingbits.de/whirlingbits/wb-smarthome-protocol):
+local push over WebSocket, no MQTT broker, no cloud.
+
+- Found automatically with mDNS (`_wb-smarthome._tcp`), or added manually by address
+- Optional access token, re-authentication when it changes
+- Entities are described by the device itself: new firmware with new entities needs no new integration version
+- The device is reloaded automatically when it announces a changed entity list
+
+Devices that only use the MQTT transport of the firmware don't need this integration: they appear in the
+MQTT integration through MQTT discovery.
+
+## Installation
+
+### HACS
+
+HACS only installs from GitHub: the repository is mirrored to
+[github.com/WhirlingBits/ha-wb-smarthome](https://github.com/WhirlingBits/ha-wb-smarthome) by the manual CI job
+`push_to_github` (`.gitlab/ci/push_to_github.yml`, needs the CI/CD variable `GITHUB_TOKEN`).
+
+In HACS: *⋮ → Custom repositories*, add `https://github.com/WhirlingBits/ha-wb-smarthome` with type
+*Integration*, install *WB Smarthome* and restart Home Assistant.
+
+### Manual
+
+Copy `custom_components/wb_smarthome` to `<config>/custom_components/` and restart Home Assistant.
+
+The integration has no requirements to install: the client library
+[`wb-smarthome`](https://gitlab.whirlingbits.de/whirlingbits/wb-smarthome) is embedded in
+`custom_components/wb_smarthome/lib/` (see below). It only needs `aiohttp`, which is part of Home Assistant,
+so it also works offline and on Home Assistant OS.
+
+## Supported entity types
+
+| Device type | Home Assistant platform |
+|---|---|
+| `sensor` (incl. diagnostics) | sensor (numeric when the entity has a unit, state class or numeric device class) |
+| `binary_sensor` | binary_sensor |
+| `switch` | switch |
+| `number` | number (`attrs.mode`: auto / box / slider) |
+| `select` | select |
+| `button` | button |
+| `text` | text |
+| `light` | light (JSON schema: on/off, brightness, RGB, color temperature, effects, transition) |
+| `cover` | cover (open/close/stop, `position`, `tilt`) |
+| `climate` | climate (`mode`, `temperature`, range, `fan_mode`, `preset_mode`, `swing_mode`, humidity, `action`) |
+| `event`, `trigger`, `tag` | event (triggers fire their `trigger_type`, tags fire `scan` with the tag id) |
+| `update` | update (install, progress) |
+| `fan` | fan (on/off, `percentage`, `preset_mode`, `oscillation`, `direction`) |
+| `lock` | lock (lock, unlock, open; locking/unlocking/jammed states) |
+| `valve` | valve (open/close/stop, or position with `attrs.reports_position`) |
+| `siren` | siren |
+| `scene` | scene (activated on the device) |
+| `date`, `time`, `datetime` | date, time, datetime (datetime without zone: local time of Home Assistant) |
+
+Not mapped yet (the device announces them, the integration ignores them): `humidifier`, `water_heater`,
+`alarm_control_panel`, `device_tracker`, `notify`, `vacuum`, `lawn_mower`, `image`, `image_url`, `camera`,
+`infrared_emitter`, `infrared_receiver`. Each is one new platform file following the pattern of `switch.py`.
+
+## Embedded client library
+
+`custom_components/wb_smarthome/lib/wb_smarthome` is a copy of the library from the repository
+`wb-smarthome` (without the simulator). Do not edit it here: change `wb-smarthome`, then
+
+```bash
+tools/sync_lib.sh                 # copies ../wb-smarthome/src/wb_smarthome, writes lib/SOURCE.txt
+tools/sync_lib.sh --check         # CI: fails if the copy is outdated
+```
+
+The integration imports it with `from .lib.wb_smarthome import ...`. The tests check that no module imports
+an installed `wb_smarthome` package and that the copy matches `../wb-smarthome` when it is checked out.
+
+## Development
+
+Tests run against a real Home Assistant and the device simulator of `wb-smarthome` (Python 3.13+). The installed
+`wb-smarthome` package is only used for the simulator:
+
+```bash
+python3.13 -m venv .venv && . .venv/bin/activate
+pip install -r requirements_test.txt      # or: pip install -e "../wb-smarthome[simulator]"
+pytest
+```
+
+Try it in a development instance without hardware:
+
+```bash
+wb-smarthome-simulator --mdns --demo 5     # appears under "Discovered" in Home Assistant
+```
+
+## Towards Home Assistant core
+
+1. Core does not accept embedded libraries: publish `wb-smarthome` on PyPI, delete `lib/`, set
+   `"requirements": ["wb-smarthome==<version>"]` and change the imports back to `from wb_smarthome import ...`.
+2. Fork `home-assistant/core`, move `custom_components/wb_smarthome` to `homeassistant/components/wb_smarthome`
+   and the tests to `tests/components/wb_smarthome`, drop `version` from `manifest.json`, add `codeowners`,
+   run `python -m script.hassfest` and `python -m script.translations develop`.
+3. Brand images: PR to `home-assistant/brands` (`core_integrations/wb_smarthome/icon.png`, `logo.png`).
+4. New integrations are reviewed with the Integration Quality Scale (Bronze is the minimum).

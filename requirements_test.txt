@@ -1,0 +1,4 @@
+pytest-homeassistant-custom-component
+# Only for the device simulator used by the tests. The integration itself uses
+# its embedded copy (custom_components/wb_smarthome/lib), see tools/sync_lib.sh.
+wb-smarthome[simulator] @ git+https://gitlab.whirlingbits.de/whirlingbits/wb-smarthome.git

@@ -1,0 +1,15 @@
+{
+  "domain": "wb_smarthome",
+  "name": "WB Smarthome",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://gitlab.whirlingbits.de/whirlingbits/ha-wb-smarthome",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://gitlab.whirlingbits.de/whirlingbits/ha-wb-smarthome/-/issues",
+  "requirements": [],
+  "version": "0.1.0",
+  "zeroconf": [
+    "_wb-smarthome._tcp.local."
+  ]
+}

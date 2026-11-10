@@ -1,0 +1,27 @@
+include:
+  - local: .gitlab/ci/push_to_github.yml
+
+stages: [test, package, push]
+
+# Tests against Home Assistant (pytest-homeassistant-custom-component) and the device simulator.
+# ../wb-smarthome is needed for the simulator and for the check that the embedded copy is up to date.
+# CI_JOB_TOKEN needs access to wb-smarthome (Settings > CI/CD > Job token permissions there).
+pytest:
+  stage: test
+  image: python:3.13
+  script:
+    - git clone --depth 1 "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/whirlingbits/wb-smarthome.git" ../wb-smarthome
+    - pip install --quiet pytest-homeassistant-custom-component -e "../wb-smarthome[simulator]"
+    - tools/sync_lib.sh --check ../wb-smarthome
+    - pytest -v
+
+# Release archive for HACS / manual installation
+package:
+  stage: package
+  image: alpine:3.20
+  needs: [pytest]
+  script:
+    - apk add --no-cache zip
+    - cd custom_components/wb_smarthome && zip -r ../../wb_smarthome.zip . -x '*__pycache__*'
+  artifacts:
+    paths: [wb_smarthome.zip]

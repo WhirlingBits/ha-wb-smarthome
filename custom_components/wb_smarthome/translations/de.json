@@ -1,0 +1,44 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Adresse des Geräts eingeben. Das Token wird nur benötigt, wenn das Gerät eines verlangt.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "token": "Zugriffstoken"
+        }
+      },
+      "confirm": {
+        "description": "Möchtest du {name} ({host}) hinzufügen?"
+      },
+      "auth": {
+        "description": "{name} benötigt ein Zugriffstoken.",
+        "data": {
+          "token": "Zugriffstoken"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Erneut anmelden",
+        "description": "Das Zugriffstoken von {name} ist nicht mehr gültig. Gib das neue Token ein.",
+        "data": {
+          "token": "Zugriffstoken"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbindung fehlgeschlagen",
+      "invalid_auth": "Ungültiges Token",
+      "unsupported_api": "Das Gerät verwendet eine neuere Protokollversion. Aktualisiere die Integration.",
+      "unknown": "Unerwarteter Fehler"
+    },
+    "abort": {
+      "already_configured": "Gerät ist bereits eingerichtet",
+      "reauth_successful": "Erneute Anmeldung erfolgreich",
+      "not_wb_device": "Das gefundene Gerät meldet keine WB-Smarthome-ID.",
+      "unsupported_api": "Das Gerät verwendet eine neuere Protokollversion. Aktualisiere die Integration.",
+      "wrong_device": "Unter dieser Adresse ist jetzt ein anderes Gerät."
+    }
+  }
+}
