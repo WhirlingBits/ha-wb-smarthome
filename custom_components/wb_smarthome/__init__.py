@@ -18,7 +18,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_HUB_TOKEN, DOMAIN, SAVE_DELAY, STORAGE_VERSION
+from .const import CONF_HUB_TOKEN, DOMAIN, SAVE_DELAY, STORAGE_VERSION, safe_url
 from .hub_support import async_configure_hub, async_get_hub
 from .panel import async_setup_panel
 from .lib.wb_smarthome import InvalidAuth, WbSmarthomeDevice, WbSmarthomeError
@@ -108,7 +108,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
         serial_number=info.serial,
         sw_version=info.sw_version,
         hw_version=info.hw_version,
-        configuration_url=info.configuration_url,
+        configuration_url=safe_url(info.configuration_url),
     )
 
     @callback

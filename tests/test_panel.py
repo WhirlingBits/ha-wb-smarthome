@@ -80,3 +80,13 @@ async def test_sidebar_page_is_registered(hass: HomeAssistant, socket_enabled) -
     static.assert_awaited_once()
     path = static.await_args.args[0][0].path
     assert path.endswith("frontend")
+
+
+def test_safe_url() -> None:
+    """Only http(s) URLs with a host reach the device registry and the overview page."""
+    from custom_components.wb_smarthome.const import safe_url
+
+    assert safe_url("http://192.168.1.5/") == "http://192.168.1.5/"
+    assert safe_url("https://dev.local:8443/x") == "https://dev.local:8443/x"
+    for bad in (None, "", "192.168.1.5", "javascript:alert(1)", "ftp://host/", "http://", "http://[bad"):
+        assert safe_url(bad) is None, bad

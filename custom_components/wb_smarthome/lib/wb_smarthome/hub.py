@@ -108,8 +108,10 @@ class WbSmarthomeHub:
                 await ws.close()
                 return ws
 
-        if remote and remote not in ("127.0.0.1", "::1") and remote != device.host:
-            device.host = remote  # address changed (DHCP)
+        # Sleeping devices are only reached this way: follow a new address (DHCP). Not for always-on
+        # devices, whose connection could come through a router (NAT) while Home Assistant reaches them directly.
+        if remote and remote not in ("127.0.0.1", "::1") and remote != device.host and device.sleeping_device:
+            device.host = remote
         await device.run_attached(ws, wake)
         return ws
 

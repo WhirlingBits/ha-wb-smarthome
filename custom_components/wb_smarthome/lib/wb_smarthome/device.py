@@ -320,6 +320,9 @@ class WbSmarthomeDevice:
             self.port = port
         if self.connected or self._closing:
             return
+        # Reached through its announcement (e.g. set up from a snapshot): keep it connected from now on,
+        # in case the device is (no longer) a sleeping one
+        self._reconnect = True
         if self._reconnect_task is not None:
             self._reconnect_task.cancel()
             self._reconnect_task = None

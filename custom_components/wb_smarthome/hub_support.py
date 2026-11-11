@@ -64,6 +64,12 @@ async def async_configure_hub(hass: HomeAssistant, device: WbSmarthomeDevice, to
             device.host,
         )
         return False
+    if url.startswith("wss://"):
+        _LOGGER.warning(
+            "%s will connect to %s: the device must trust the certificate of Home Assistant (firmware with "
+            "the certificate bundle, a public certificate). Prefer an http:// internal URL in the local network",
+            device.host, url,
+        )
     try:
         # Always set it: the device does not reveal its token, an old one (e.g. of a deleted entry) would lock us out
         await device.set_hub(url, token)

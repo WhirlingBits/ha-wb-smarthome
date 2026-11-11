@@ -26,7 +26,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.loader import async_get_integration
 
-from .const import CONF_HUB_TOKEN, DOMAIN
+from .const import CONF_HUB_TOKEN, DOMAIN, safe_url
 from .lib.wb_smarthome import WbSmarthomeDevice, WbSmarthomeError
 
 _LOGGER = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
             "manufacturer": info.manufacturer,
             "sw_version": info.sw_version,
             "mac": info.mac,
-            "web_ui": info.configuration_url or f"http://{device.host}{'' if port == 80 else f':{port}'}/",
+            "web_ui": safe_url(info.configuration_url) or f"http://{device.host}{'' if port == 80 else f':{port}'}/",
             "connected": device.connected,
             "available": device.available,
             "sleep": info.sleep,

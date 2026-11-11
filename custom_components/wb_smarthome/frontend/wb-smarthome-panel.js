@@ -203,7 +203,7 @@ class WbSmarthomePanel extends HTMLElement {
         <table>${rows.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("")}</table>
         ${queue}${status}
         <div class="actions">
-          ${d.web_ui ? `<a class="button" href="${esc(d.web_ui)}" target="_blank" rel="noopener">${esc(this._t("web_ui"))}</a>` : ""}
+          ${/^https?:\/\//i.test(d.web_ui || "") ? `<a class="button" href="${esc(d.web_ui)}" target="_blank" rel="noopener">${esc(this._t("web_ui"))}</a>` : ""}
           ${d.device_id ? `<button data-act="device" data-device="${d.device_id}">${esc(this._t("device_page"))}</button>` : ""}
           <button data-act="status" data-entry="${d.entry_id}" ${canTalk ? "" : "disabled"}>${esc(this._t("status"))}</button>
           <button data-act="restart" data-entry="${d.entry_id}" data-name="${esc(d.name || d.title)}" ${canTalk ? "" : "disabled"}
