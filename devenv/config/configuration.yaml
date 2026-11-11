@@ -1,0 +1,10 @@
+# Test instance for ha-wb-smarthome (port 8125: 8123/8124 are used by other test instances)
+default_config:
+
+http:
+  server_port: 8125
+
+logger:
+  default: warning
+  logs:
+    custom_components.wb_smarthome: debug

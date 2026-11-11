@@ -96,7 +96,18 @@ pip install -r requirements_test.txt      # or: pip install -e "../wb-smarthome[
 pytest
 ```
 
-Try it in a development instance without hardware:
+Try it in a Home Assistant test instance (Docker, host network, port 8125, the integration mounted from this
+repository):
+
+```bash
+docker compose -f devenv/docker-compose.yml up -d     # http://<this host>:8125
+docker logs -f wb-smarthome-ha-test                   # debug log of the integration
+```
+
+Set *Settings → System → Network → Local network* to `http://<this host>:8125` (needed for battery devices).
+After code changes restart Home Assistant (*Developer tools → Restart*).
+
+Without hardware, start the simulator next to it:
 
 ```bash
 wb-smarthome-simulator --mdns --demo 5     # appears under "Discovered" in Home Assistant

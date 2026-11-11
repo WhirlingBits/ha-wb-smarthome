@@ -1,0 +1,18 @@
+# Home Assistant for trying the integration with real devices and the simulator.
+#
+#   docker compose -f devenv/docker-compose.yml up -d
+#   open http://<this host>:8125  (first start: create a user)
+#
+# Host network: Home Assistant sees the mDNS announcements of the devices, and
+# battery devices reach the hub endpoint /api/wb_smarthome/ws directly.
+services:
+  homeassistant:
+    container_name: wb-smarthome-ha-test
+    image: ghcr.io/home-assistant/home-assistant:2026.8.3
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+      - ../custom_components/wb_smarthome:/config/custom_components/wb_smarthome:ro
+    environment:
+      - TZ=Europe/Berlin
