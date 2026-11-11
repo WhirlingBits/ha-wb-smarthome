@@ -448,7 +448,7 @@ class WbSmarthomeDevice:
                     _LOGGER.warning("Queued command %s=%s rejected: %s", entity_id, value, err)
                 self._queued.pop((entity_id, channel), None)
             if self.sleeping_device and self.auto_sleep:
-                await self.call(METHOD_SLEEP)
+                await self.sleep()
         except WbSmarthomeError as err:
             _LOGGER.debug("Wake handling of %s stopped: %s", self.host, err)
 
@@ -627,4 +627,9 @@ class WbSmarthomeDevice:
         return int(result.get("until", 0))
 
     async def sleep(self) -> None:
+        """Device.Sleep: end the wake window. A connection opened by us is closed right away,
+        because a device in deep sleep cannot close it (it would only time out)."""
         await self.call(METHOD_SLEEP)
+        ws = self._ws
+        if ws is not None and not self._attached:
+            await ws.close()

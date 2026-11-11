@@ -2,4 +2,4 @@ Embedded copy of the wb-smarthome client library. Do not edit here:
 change https://gitlab.whirlingbits.de/whirlingbits/wb-smarthome and run tools/sync_lib.sh.
 
 version: 0.2.0
-commit:  fa8db2e
+commit:  e8e5351
