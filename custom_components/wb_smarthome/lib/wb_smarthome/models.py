@@ -21,6 +21,13 @@ class DeviceInfo:
     hw_version: str | None = None
     configuration_url: str | None = None
     auth: bool | None = None  # only in GET /info
+    sleep: int = 0  # wake-up period of a sleeping (battery) device in seconds, 0: always on
+    entities_hash: str | None = None
+
+    @property
+    def sleeping(self) -> bool:
+        """True for devices that sleep between wake-ups (protocol section 13)."""
+        return self.sleep > 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DeviceInfo:
@@ -36,7 +43,18 @@ class DeviceInfo:
             hw_version=data.get("hw_version"),
             configuration_url=data.get("configuration_url"),
             auth=data.get("auth"),
+            sleep=int(data.get("sleep") or 0),
+            entities_hash=data.get("entities_hash"),
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in (
+            ("id", self.id), ("name", self.name), ("model", self.model), ("serial", self.serial),
+            ("mac", self.mac), ("api", self.api), ("manufacturer", self.manufacturer),
+            ("sw_version", self.sw_version), ("hw_version", self.hw_version),
+            ("configuration_url", self.configuration_url), ("sleep", self.sleep),
+            ("entities_hash", self.entities_hash),
+        ) if v is not None}
 
 
 @dataclass(frozen=True, slots=True)

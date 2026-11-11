@@ -7,10 +7,12 @@ import contextlib
 import itertools
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
 import aiohttp
+from aiohttp import web
 
 from .const import (
     API_VERSION,
@@ -20,10 +22,17 @@ from .const import (
     METHOD_GET_ENTITIES,
     METHOD_GET_INFO,
     METHOD_GET_STATES,
+    METHOD_HUB_GET_CONFIG,
+    METHOD_HUB_SET_CONFIG,
+    METHOD_SLEEP,
+    METHOD_STAY_AWAKE,
     NOTIFY_DEVICE,
     NOTIFY_EVENT,
     NOTIFY_STATE,
+    NOTIFY_WAKE,
     RPC_PATH,
+    SLEEP_GRACE_FACTOR,
+    SLEEP_GRACE_SECONDS,
 )
 from .exceptions import CannotConnect, InvalidAuth, RpcError, UnsupportedApiVersion, WbSmarthomeError
 from .models import DeviceInfo, Entity
@@ -34,11 +43,14 @@ StateCallback = Callable[[str, str | None, str], None]
 """(entity_id, channel, value)"""
 EventCallback = Callable[[str, str, str | None], None]
 """(entity_id, event, value)"""
-ConnectionCallback = Callable[[bool], None]
+AvailabilityCallback = Callable[[bool], None]
+"""(available) - also called when a sleeping device connects or goes to sleep"""
 DeviceCallback = Callable[[], None]
 
 RECONNECT_DELAYS = (1, 2, 5, 10, 30, 60)
 HEARTBEAT = 30.0
+
+AnyWebSocket = aiohttp.ClientWebSocketResponse | web.WebSocketResponse
 
 
 def _base_url(host: str, port: int) -> str:
@@ -66,12 +78,17 @@ async def fetch_info(
 
 
 class WbSmarthomeDevice:
-    """Connection to one device.
+    """One device, reached over the local API or connected to a hub.
 
-    ``connect()`` opens a WebSocket, loads info, entities and states and keeps
-    them up to date with the notifications of the device. With ``reconnect``
-    the connection is opened again after the device restarted or the network
-    dropped.
+    Always-on devices: ``connect()`` opens a WebSocket, loads info, entities and
+    states and keeps them up to date; with ``reconnect`` the connection is
+    opened again after a restart of the device.
+
+    Sleeping (battery) devices (protocol section 13) are reached when they wake
+    up: they connect to the hub themselves (:class:`~wb_smarthome.hub.WbSmarthomeHub`
+    calls :meth:`run_attached`) or announce themselves with mDNS
+    (:meth:`wake_hint`). In between they stay available with their last values
+    and commands are queued until the next wake-up.
     """
 
     def __init__(
@@ -89,24 +106,32 @@ class WbSmarthomeDevice:
         self._own_session = session is None
         self._timeout = request_timeout
 
-        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws: AnyWebSocket | None = None
+        self._attached = False  # connection opened by the device (hub)
         self._reader: asyncio.Task[None] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._resync_task: asyncio.Task[None] | None = None
+        self._wake_task: asyncio.Task[None] | None = None
+        self._expire_handle: asyncio.TimerHandle | None = None
         self._ids = itertools.count(1)
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._closing = False
         self._reconnect = False
         self._syncing = False
         self._buffered: list[dict[str, Any]] = []
+        self._queued: dict[tuple[str, str | None], Any] = {}
+        self._last_available = False
 
         self.info: DeviceInfo | None = None
         self.entities: dict[str, Entity] = {}
+        self._raw_entities: list[dict[str, Any]] = []
         self.states: dict[tuple[str, str | None], str] = {}
+        self.last_seen: float | None = None  # time.time() of the last message from the device
+        self.auto_sleep = True  # send Device.Sleep to sleeping devices when done
 
         self._state_cbs: list[StateCallback] = []
         self._event_cbs: list[EventCallback] = []
-        self._connection_cbs: list[ConnectionCallback] = []
+        self._availability_cbs: list[AvailabilityCallback] = []
         self._device_cbs: list[DeviceCallback] = []
 
     # ------------------------------------------------------------------
@@ -119,6 +144,27 @@ class WbSmarthomeDevice:
     @property
     def connected(self) -> bool:
         return self._ws is not None and not self._ws.closed
+
+    @property
+    def sleeping_device(self) -> bool:
+        return self.info is not None and self.info.sleeping
+
+    @property
+    def available(self) -> bool:
+        """Connected, or a sleeping device that has not missed a wake-up (1.5 x period + 30 s)."""
+        if self.connected:
+            return True
+        if not self.sleeping_device or self.last_seen is None:
+            return False
+        return time.time() - self.last_seen <= self._sleep_grace()
+
+    @property
+    def queued_commands(self) -> dict[tuple[str, str | None], Any]:
+        return dict(self._queued)
+
+    def _sleep_grace(self) -> float:
+        assert self.info is not None
+        return self.info.sleep * SLEEP_GRACE_FACTOR + SLEEP_GRACE_SECONDS
 
     def state(self, entity_id: str, channel: str | None = None) -> str | None:
         """Last known value of a main state (channel None) or channel."""
@@ -133,8 +179,11 @@ class WbSmarthomeDevice:
     def subscribe_event(self, cb: EventCallback) -> Callable[[], None]:
         return self._subscribe(self._event_cbs, cb)
 
-    def subscribe_connection(self, cb: ConnectionCallback) -> Callable[[], None]:
-        return self._subscribe(self._connection_cbs, cb)
+    def subscribe_availability(self, cb: AvailabilityCallback) -> Callable[[], None]:
+        """Called with :attr:`available` whenever the connection or the availability changes."""
+        return self._subscribe(self._availability_cbs, cb)
+
+    subscribe_connection = subscribe_availability  # name of version 0.1
 
     def subscribe_device(self, cb: DeviceCallback) -> Callable[[], None]:
         """Called after the device changed its entities and they were loaded again."""
@@ -158,8 +207,46 @@ class WbSmarthomeDevice:
             except Exception:  # noqa: BLE001 - a broken callback must not stop the client
                 _LOGGER.exception("Error in callback %s", cb)
 
+    def _availability_changed(self) -> None:
+        """Fire the callbacks and plan the expiry of a sleeping device."""
+        if self._expire_handle is not None:
+            self._expire_handle.cancel()
+            self._expire_handle = None
+        available = self.available
+        if available and not self.connected and self.sleeping_device and self.last_seen is not None:
+            delay = self.last_seen + self._sleep_grace() - time.time() + 0.1
+            self._expire_handle = asyncio.get_running_loop().call_later(max(delay, 0.1), self._availability_changed)
+        self._last_available = available
+        self._fire(self._availability_cbs, available)
+
+    def _seen(self) -> None:
+        self.last_seen = time.time()
+
     # ------------------------------------------------------------------
-    # Connection
+    # Snapshot (hubs keep info, entities and states across restarts)
+    # ------------------------------------------------------------------
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "info": self.info.to_dict() if self.info else None,
+            "entities": self._raw_entities,
+            "states": [{"id": i, "channel": c, "value": v} for (i, c), v in self.states.items()],
+            "last_seen": self.last_seen,
+        }
+
+    def restore(self, data: dict[str, Any]) -> None:
+        """Load a :meth:`snapshot`, e.g. while a sleeping device is asleep."""
+        if data.get("info"):
+            self.info = DeviceInfo.from_dict(data["info"])
+        self._set_entities(data.get("entities") or [])
+        self.states = {(s["id"], s.get("channel")): s["value"] for s in data.get("states") or []}
+        self.last_seen = data.get("last_seen")
+
+    def _set_entities(self, raw: list[dict[str, Any]]) -> None:
+        self._raw_entities = list(raw)
+        self.entities = {e["id"]: Entity.from_dict(e) for e in raw}
+
+    # ------------------------------------------------------------------
+    # Connection opened by the client (local API)
     # ------------------------------------------------------------------
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
@@ -173,7 +260,8 @@ class WbSmarthomeDevice:
         """Connect and load everything.
 
         Raises CannotConnect, InvalidAuth or UnsupportedApiVersion. After a
-        successful connect, ``reconnect`` keeps the connection alive.
+        successful connect, ``reconnect`` keeps the connection alive (sleeping
+        devices: see :meth:`wake_hint`).
         """
         self._closing = False
         self._reconnect = reconnect
@@ -181,11 +269,15 @@ class WbSmarthomeDevice:
 
     async def disconnect(self) -> None:
         self._closing = True
-        for task in (self._reconnect_task, self._resync_task):
+        for task in (self._reconnect_task, self._resync_task, self._wake_task):
             if task is not None:
                 task.cancel()
         self._reconnect_task = None
         self._resync_task = None
+        self._wake_task = None
+        if self._expire_handle is not None:
+            self._expire_handle.cancel()
+            self._expire_handle = None
         if self._ws is not None:
             await self._ws.close()
         if self._reader is not None:
@@ -197,6 +289,27 @@ class WbSmarthomeDevice:
         if self._own_session and self._session is not None:
             await self._session.close()
             self._session = None
+
+    async def wake_hint(self, host: str | None = None, port: int | None = None) -> None:
+        """The device announced itself (mDNS): connect now instead of waiting for a retry.
+
+        This is how sleeping devices without a hub connection are reached while
+        they are awake (protocol section 13.3).
+        """
+        if host:
+            self.host = host
+        if port:
+            self.port = port
+        if self.connected or self._closing:
+            return
+        if self._reconnect_task is not None:
+            self._reconnect_task.cancel()
+            self._reconnect_task = None
+        try:
+            await self._open()
+        except WbSmarthomeError as err:
+            _LOGGER.debug("Connecting to %s after its announcement failed: %s", self.host, err)
+            self._schedule_reconnect()
 
     async def _check_auth(self) -> None:
         """POST /rpc once: tells a wrong token (401) apart from other errors."""
@@ -222,7 +335,7 @@ class WbSmarthomeDevice:
     async def _open(self) -> None:
         await self._check_auth()
         try:
-            self._ws = await self._get_session().ws_connect(
+            ws = await self._get_session().ws_connect(
                 self.base_url + RPC_PATH,
                 headers=self._headers(),
                 heartbeat=HEARTBEAT,
@@ -235,14 +348,26 @@ class WbSmarthomeDevice:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise CannotConnect(f"{self.host}:{self.port}: {err}") from err
 
-        self._reader = asyncio.get_running_loop().create_task(self._read_loop(self._ws))
+        await self._replace_connection(ws, attached=False)
+        self._reader = asyncio.get_running_loop().create_task(self._read_loop(ws))
         try:
             await self._sync()
         except WbSmarthomeError:
-            await self._ws.close()
+            await ws.close()
             raise
+        self._seen()
         _LOGGER.debug("Connected to %s (%s)", self.info.id if self.info else "?", self.base_url)
-        self._fire(self._connection_cbs, True)
+        self._availability_changed()
+        if self.sleeping_device:
+            # Awake only for a moment: deliver what is waiting, then let it sleep
+            self._wake_task = asyncio.get_running_loop().create_task(self._after_wake(None))
+
+    async def _replace_connection(self, ws: AnyWebSocket, attached: bool) -> None:
+        old = self._ws
+        self._ws = ws
+        self._attached = attached
+        if old is not None and old is not ws and not old.closed:
+            await old.close()
 
     async def _sync(self) -> None:
         """Load info, entities and states (spec section 10)."""
@@ -257,13 +382,80 @@ class WbSmarthomeDevice:
         finally:
             self._syncing = False
         self.info = info
-        self.entities = {e["id"]: Entity.from_dict(e) for e in entities.get("entities", [])}
+        self._set_entities(entities.get("entities", []))
         self.states = {(s["id"], s.get("channel")): s["value"] for s in states.get("states", [])}
         buffered, self._buffered = self._buffered, []
         for msg in buffered:
             self._handle_notification(msg)
 
-    async def _read_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    # ------------------------------------------------------------------
+    # Connection opened by the device (hub, protocol section 13.2)
+    # ------------------------------------------------------------------
+    async def run_attached(self, ws: web.WebSocketResponse, wake: dict[str, Any]) -> None:
+        """Serve a connection the device opened to the hub, until it closes.
+
+        ``wake`` are the params of the device's NotifyWake (already read by the hub).
+        """
+        self._closing = False
+        await self._replace_connection(ws, attached=True)
+        if self._reconnect_task is not None:
+            self._reconnect_task.cancel()
+            self._reconnect_task = None
+        self._handle_wake(wake)
+        self._wake_task = asyncio.get_running_loop().create_task(self._after_wake(wake))
+        try:
+            await self._read_loop(ws)
+        finally:
+            if self._wake_task is not None and not self._wake_task.done():
+                self._wake_task.cancel()
+
+    def _handle_wake(self, wake: dict[str, Any]) -> None:
+        self._seen()
+        if self.info is not None:
+            self.info = DeviceInfo.from_dict(
+                {**self.info.to_dict(), "sleep": wake.get("sleep", self.info.sleep),
+                 "entities_hash": self.info.entities_hash}
+            )
+        for s in wake.get("states") or []:
+            if isinstance(s, dict) and isinstance(s.get("value"), str):
+                key = (s.get("id"), s.get("channel"))
+                if self.states.get(key) != s["value"]:
+                    self.states[key] = s["value"]
+                    self._fire(self._state_cbs, key[0], key[1], s["value"])
+        _LOGGER.debug("%s woke up (%s)", wake.get("id"), wake.get("reason"))
+        self._availability_changed()
+
+    async def _after_wake(self, wake: dict[str, Any] | None) -> None:
+        """Reload changed entities, deliver queued commands, let a sleeping device sleep."""
+        try:
+            if wake is not None:
+                known = self.info.entities_hash if self.info else None
+                if wake.get("entities_hash") != known or not self.entities:
+                    info = DeviceInfo.from_dict(await self.call(METHOD_GET_INFO))
+                    entities = await self.call(METHOD_GET_ENTITIES)
+                    changed = bool(self.entities) and known is not None
+                    self.info = info
+                    self._set_entities(entities.get("entities", []))
+                    if changed:
+                        self._fire(self._device_cbs)
+            for (entity_id, channel), value in list(self._queued.items()):
+                params: dict[str, Any] = {"id": entity_id, "value": value}
+                if channel is not None:
+                    params["channel"] = channel
+                try:
+                    await self.call(METHOD_COMMAND, params)
+                except RpcError as err:
+                    _LOGGER.warning("Queued command %s=%s rejected: %s", entity_id, value, err)
+                self._queued.pop((entity_id, channel), None)
+            if self.sleeping_device and self.auto_sleep:
+                await self.call(METHOD_SLEEP)
+        except WbSmarthomeError as err:
+            _LOGGER.debug("Wake handling of %s stopped: %s", self.host, err)
+
+    # ------------------------------------------------------------------
+    # Messages
+    # ------------------------------------------------------------------
+    async def _read_loop(self, ws: AnyWebSocket) -> None:
         try:
             async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
@@ -273,13 +465,14 @@ class WbSmarthomeDevice:
                         _LOGGER.warning("Invalid message from %s: %s", self.host, msg.data[:200])
                         continue
                     if isinstance(data, dict):
+                        self._seen()
                         self._dispatch(data)
                 elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE):
                     break
         finally:
             self._on_closed(ws)
 
-    def _on_closed(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    def _on_closed(self, ws: AnyWebSocket) -> None:
         if ws is not self._ws:
             return
         self._ws = None
@@ -289,16 +482,26 @@ class WbSmarthomeDevice:
         self._pending.clear()
         if self._closing:
             return
-        _LOGGER.info("Connection to %s lost", self.host)
-        self._fire(self._connection_cbs, False)
-        if self._reconnect and (self._reconnect_task is None or self._reconnect_task.done()):
+        if self.sleeping_device:
+            _LOGGER.debug("%s went to sleep", self.host)
+        else:
+            _LOGGER.info("Connection to %s lost", self.host)
+        self._availability_changed()
+        if not self._attached:
+            self._schedule_reconnect()
+
+    def _schedule_reconnect(self) -> None:
+        # Sleeping devices are reached when they wake up (hub connection or wake_hint)
+        if not self._reconnect or self._closing or self.sleeping_device:
+            return
+        if self._reconnect_task is None or self._reconnect_task.done():
             self._reconnect_task = asyncio.get_running_loop().create_task(self._reconnect_loop())
 
     async def _reconnect_loop(self) -> None:
         for attempt in itertools.count():
             delay = RECONNECT_DELAYS[min(attempt, len(RECONNECT_DELAYS) - 1)]
             await asyncio.sleep(delay)
-            if self._closing:
+            if self._closing or self.connected:
                 return
             try:
                 await self._open()
@@ -309,9 +512,6 @@ class WbSmarthomeDevice:
             except WbSmarthomeError as err:
                 _LOGGER.debug("Reconnect to %s failed: %s", self.host, err)
 
-    # ------------------------------------------------------------------
-    # Messages
-    # ------------------------------------------------------------------
     def _dispatch(self, data: dict[str, Any]) -> None:
         if "id" in data and ("result" in data or "error" in data):
             fut = self._pending.pop(data["id"], None) if isinstance(data["id"], int) else None
@@ -345,6 +545,8 @@ class WbSmarthomeDevice:
         elif method == NOTIFY_DEVICE:
             if self._resync_task is None or self._resync_task.done():
                 self._resync_task = asyncio.get_running_loop().create_task(self._resync())
+        elif method == NOTIFY_WAKE and isinstance(params, dict):
+            self._handle_wake(params)
 
     async def _resync(self) -> None:
         try:
@@ -354,8 +556,11 @@ class WbSmarthomeDevice:
             return
         self._fire(self._device_cbs)
 
+    # ------------------------------------------------------------------
+    # Requests
+    # ------------------------------------------------------------------
     async def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
-        """Send a request over the WebSocket and wait for the result."""
+        """Send a request and wait for the result."""
         ws = self._ws
         if ws is None or ws.closed:
             raise CannotConnect("not connected")
@@ -371,20 +576,55 @@ class WbSmarthomeDevice:
                 return await fut
         except TimeoutError as err:
             raise CannotConnect(f"{method}: no response") from err
-        except (aiohttp.ClientError, ConnectionResetError) as err:
+        except (aiohttp.ClientError, ConnectionResetError, RuntimeError) as err:
             raise CannotConnect(str(err)) from err
         finally:
             self._pending.pop(req_id, None)
 
     async def command(
         self, entity_id: str, value: str | float | bool | dict[str, Any] | list[Any], channel: str | None = None
-    ) -> None:
-        """Entity.Command. The new state arrives later as a notification."""
+    ) -> bool:
+        """Entity.Command. The new state arrives later as a notification.
+
+        Returns True when the device accepted it, False when it was queued for a
+        sleeping device (sent at its next wake-up; a newer value for the same
+        entity and channel replaces it).
+        """
+        if not self.connected and self.sleeping_device:
+            self._queued[(entity_id, channel)] = value
+            _LOGGER.debug("%s sleeps, queued %s=%s", self.host, entity_id, value)
+            return False
         params: dict[str, Any] = {"id": entity_id, "value": value}
         if channel is not None:
             params["channel"] = channel
         await self.call(METHOD_COMMAND, params)
+        return True
 
     async def refresh(self) -> None:
         """Load info, entities and states again."""
         await self._sync()
+
+    async def get_hub_config(self) -> dict[str, Any]:
+        return await self.call(METHOD_HUB_GET_CONFIG)
+
+    async def set_hub(
+        self, server: str, token: str | None = None, enable: bool = True, authorization: str | None = None
+    ) -> None:
+        """Tell the device to connect to this hub (protocol section 13.2).
+
+        ``token`` is sent in the header X-WB-Hub-Token, ``authorization`` (optional) as the
+        Authorization header for hubs whose HTTP server requires one.
+        """
+        params: dict[str, Any] = {"server": server, "enable": enable}
+        if token is not None:
+            params["token"] = token
+        if authorization is not None:
+            params["authorization"] = authorization
+        await self.call(METHOD_HUB_SET_CONFIG, params)
+
+    async def stay_awake(self, seconds: int) -> int:
+        result = await self.call(METHOD_STAY_AWAKE, {"seconds": seconds})
+        return int(result.get("until", 0))
+
+    async def sleep(self) -> None:
+        await self.call(METHOD_SLEEP)

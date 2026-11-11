@@ -14,11 +14,20 @@ METHOD_GET_ENTITIES = "Device.GetEntities"
 METHOD_GET_STATES = "Device.GetStates"
 METHOD_GET_STATE = "Entity.GetState"
 METHOD_COMMAND = "Entity.Command"
+METHOD_SLEEP = "Device.Sleep"
+METHOD_STAY_AWAKE = "Device.StayAwake"
+METHOD_HUB_GET_CONFIG = "Hub.GetConfig"
+METHOD_HUB_SET_CONFIG = "Hub.SetConfig"
 
 # Notifications
 NOTIFY_STATE = "NotifyState"
 NOTIFY_EVENT = "NotifyEvent"
 NOTIFY_DEVICE = "NotifyDevice"
+NOTIFY_WAKE = "NotifyWake"
+
+# Sleeping devices (protocol section 13)
+SLEEP_GRACE_FACTOR = 1.5
+SLEEP_GRACE_SECONDS = 30
 
 # Error codes
 ERR_PARSE = -32700

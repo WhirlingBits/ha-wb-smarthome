@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
@@ -19,9 +19,12 @@ from .lib.wb_smarthome import (
     UnsupportedApiVersion,
     WbSmarthomeDevice,
     WbSmarthomeError,
+    generate_token,
 )
 
-from .const import DEFAULT_PORT, DOMAIN
+from . import device_store
+from .const import CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,13 +38,26 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._host: str | None = None
         self._port: int = DEFAULT_PORT
         self._name: str | None = None
+        self._hub_token: str | None = None
 
     async def _async_validate(self, host: str, port: int, token: str | None) -> DeviceInfo:
+        """Connect once. A sleeping device is awake now (setup): configure its hub connection and
+        keep its description, Home Assistant cannot ask it again while it sleeps."""
         device = WbSmarthomeDevice(host, port, token, session=async_get_clientsession(self.hass))
+        device.auto_sleep = False
         try:
             await device.connect(reconnect=False)
-            assert device.info is not None
-            return device.info
+            info = device.info
+            assert info is not None
+            if info.sleeping:
+                self._hub_token = self._hub_token or generate_token()
+                await async_configure_hub(self.hass, device, self._hub_token)
+                await device_store(self.hass, info.id).async_save(device.snapshot())
+                try:
+                    await device.sleep()
+                except WbSmarthomeError:
+                    pass
+            return info
         finally:
             await device.disconnect()
 
@@ -65,6 +81,8 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
         data = {CONF_HOST: host, CONF_PORT: port}
         if token:
             data[CONF_TOKEN] = token
+        if info.sleeping and self._hub_token:
+            data[CONF_HUB_TOKEN] = self._hub_token
         return self.async_create_entry(title=info.name, data=data)
 
     # ------------------------------------------------------------------
@@ -108,6 +126,10 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
 
         self._host = discovery_info.host
         self._port = discovery_info.port or DEFAULT_PORT
+        # A known device announced itself: it is awake (sleeping devices: only now reachable)
+        known = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, device_id)
+        if known is not None and known.state is ConfigEntryState.LOADED:
+            self.hass.async_create_task(known.runtime_data.wake_hint(self._host, self._port))
         await self.async_set_unique_id(device_id)
         # Known device with a new address: update it and finish
         self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
@@ -164,7 +186,10 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
             if info is not None:
                 await self.async_set_unique_id(info.id)
                 self._abort_if_unique_id_mismatch(reason="wrong_device")
-                return self.async_update_reload_and_abort(entry, data_updates={CONF_TOKEN: token})
+                updates = {CONF_TOKEN: token}
+                if self._hub_token:
+                    updates[CONF_HUB_TOKEN] = self._hub_token
+                return self.async_update_reload_and_abort(entry, data_updates=updates)
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_TOKEN): str}),

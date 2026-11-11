@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "description": "Enter the address of the device. The token is only needed if the device requires one.",
+        "description": "Enter the address of the device. The token is only needed if the device requires one. Battery powered devices must be awake (e.g. press their button) while you add them.",
         "data": {
           "host": "[%key:common::config_flow::data::host%]",
           "port": "[%key:common::config_flow::data::port%]",
@@ -11,7 +11,7 @@
         }
       },
       "confirm": {
-        "description": "Do you want to add {name} ({host})?"
+        "description": "Do you want to add {name} ({host})? Battery powered devices must still be awake when you confirm."
       },
       "auth": {
         "description": "{name} requires an access token.",

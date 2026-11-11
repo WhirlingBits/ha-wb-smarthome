@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "description": "Adresse des Geräts eingeben. Das Token wird nur benötigt, wenn das Gerät eines verlangt.",
+        "description": "Adresse des Geräts eingeben. Das Token wird nur benötigt, wenn das Gerät eines verlangt. Batteriebetriebene Geräte müssen beim Hinzufügen wach sein (z. B. Taste drücken).",
         "data": {
           "host": "Host",
           "port": "Port",
@@ -11,7 +11,7 @@
         }
       },
       "confirm": {
-        "description": "Möchtest du {name} ({host}) hinzufügen?"
+        "description": "Möchtest du {name} ({host}) hinzufügen? Batteriebetriebene Geräte müssen beim Bestätigen noch wach sein."
       },
       "auth": {
         "description": "{name} benötigt ein Zugriffstoken.",

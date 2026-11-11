@@ -61,11 +61,12 @@ class WbSmarthomeEntity(Entity):
 
     @property
     def available(self) -> bool:
-        return self.wb_device.connected
+        # Sleeping devices stay available until they miss a wake-up
+        return self.wb_device.available
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(self.wb_device.subscribe_state(self._on_state))
-        self.async_on_remove(self.wb_device.subscribe_connection(self._on_connection))
+        self.async_on_remove(self.wb_device.subscribe_availability(self._on_connection))
         self._update_from_device()
 
     @callback
@@ -105,6 +106,7 @@ class WbSmarthomeEntity(Entity):
             return None
 
     async def send(self, value: Any, channel: str | None = None) -> None:
+        """Command; for a sleeping device it is queued until the next wake-up."""
         try:
             await self.wb_device.command(self.wb.id, value, channel)
         except WbSmarthomeError as err:

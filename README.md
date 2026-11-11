@@ -12,6 +12,19 @@ local push over WebSocket, no MQTT broker, no cloud.
 Devices that only use the MQTT transport of the firmware don't need this integration: they appear in the
 MQTT integration through MQTT discovery.
 
+## Battery powered devices
+
+Battery devices sleep and connect to Home Assistant on every wake-up (protocol section 13):
+
+1. Wake the device (e.g. press its button) and add it while it is awake. The integration then tells the device
+   to connect to `ws://<Home Assistant>:8123/api/wb_smarthome/ws` with a token created for this device.
+   Home Assistant needs an **internal URL** for this (*Settings → System → Network*).
+2. While the device sleeps its entities keep their last values and stay available until a wake-up is missed
+   (1.5 × period + 30 s). Commands are queued and delivered at the next wake-up.
+3. After a restart of Home Assistant the device is set up from the stored description, without waking it.
+
+Without an internal URL the integration falls back to mDNS: it connects as soon as the device announces itself.
+
 ## Installation
 
 ### HACS
