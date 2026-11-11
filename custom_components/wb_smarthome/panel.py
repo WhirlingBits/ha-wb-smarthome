@@ -1,0 +1,188 @@
+"""Overview page "WB Smarthome" in the sidebar of Home Assistant.
+
+The page (frontend/wb-smarthome-panel.js) lists all devices of the
+integration and talks to Home Assistant over these WebSocket commands
+(administrators only):
+
+    wb_smarthome/devices                    all devices with connection, sleep and queue state
+    wb_smarthome/device_status {entry_id}   Sys.GetStatus of an awake device
+    wb_smarthome/reboot        {entry_id}   Sys.Reboot
+    wb_smarthome/clear_queue   {entry_id}   drop the commands queued for a sleeping device
+    wb_smarthome/reload        {entry_id}   reload the config entry
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.loader import async_get_integration
+
+from .const import CONF_HUB_TOKEN, DOMAIN
+from .lib.wb_smarthome import WbSmarthomeDevice, WbSmarthomeError
+
+_LOGGER = logging.getLogger(__name__)
+
+PANEL_URL_PATH = "wb-smarthome"
+PANEL_COMPONENT = "wb-smarthome-panel"
+STATIC_URL = "/wb_smarthome_static"
+DATA_PANEL = "panel"
+
+
+async def async_setup_panel(hass: HomeAssistant) -> None:
+    """Register the WebSocket commands and the sidebar page (once)."""
+    data = hass.data.setdefault(DOMAIN, {})
+    if data.get(DATA_PANEL):
+        return
+    data[DATA_PANEL] = True
+    for command in (ws_devices, ws_device_status, ws_reboot, ws_clear_queue, ws_reload):
+        websocket_api.async_register_command(hass, command)
+
+    if "frontend" not in hass.config.components:
+        _LOGGER.debug("Frontend not loaded: no sidebar page")
+        return
+    from homeassistant.components import panel_custom  # noqa: PLC0415 - only with the frontend
+
+    version = (await async_get_integration(hass, DOMAIN)).version or "0"   # cache busting of the page
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), cache_headers=False)]
+    )
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL_PATH,
+        webcomponent_name=PANEL_COMPONENT,
+        sidebar_title="WB Smarthome",
+        sidebar_icon="mdi:chip",
+        module_url=f"{STATIC_URL}/{PANEL_COMPONENT}.js?v={version}",
+        require_admin=True,
+    )
+
+
+@callback
+def _entries(hass: HomeAssistant) -> list[Any]:
+    return hass.config_entries.async_entries(DOMAIN)
+
+
+def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
+    device: WbSmarthomeDevice | None = getattr(entry, "runtime_data", None) if entry.state is ConfigEntryState.LOADED else None
+    summary: dict[str, Any] = {
+        "entry_id": entry.entry_id,
+        "title": entry.title,
+        "state": entry.state.value,
+        "host": entry.data.get(CONF_HOST),
+        "port": entry.data.get(CONF_PORT),
+        "hub": bool(entry.data.get(CONF_HUB_TOKEN)),
+        "device_id": None,
+    }
+    if device is None or device.info is None:
+        return summary
+    info = device.info
+    ha_device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, info.id)})
+    battery = next(
+        (device.state(e.id) for e in device.entities.values() if e.device_class == "battery" and e.type == "sensor"),
+        None,
+    )
+    port = entry.data.get(CONF_PORT) or 80
+    summary.update(
+        {
+            "device_id": ha_device.id if ha_device else None,
+            "id": info.id,
+            "name": info.name,
+            "model": info.model,
+            "manufacturer": info.manufacturer,
+            "sw_version": info.sw_version,
+            "mac": info.mac,
+            "web_ui": info.configuration_url or f"http://{device.host}{'' if port == 80 else f':{port}'}/",
+            "connected": device.connected,
+            "available": device.available,
+            "sleep": info.sleep,
+            "last_seen": device.last_seen,
+            "battery": battery,
+            "entities": len(device.entities),
+            "queued": [
+                {"entity": i, "channel": c, "value": v if isinstance(v, (str, int, float, bool)) else str(v)}
+                for (i, c), v in device.queued_commands.items()
+            ],
+        }
+    )
+    return summary
+
+
+def _device(hass: HomeAssistant, entry_id: str) -> tuple[Any, WbSmarthomeDevice | None]:
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN:
+        return None, None
+    device = getattr(entry, "runtime_data", None) if entry.state is ConfigEntryState.LOADED else None
+    return entry, device
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/devices"})
+@websocket_api.require_admin
+@callback
+def ws_devices(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    connection.send_result(msg["id"], {"devices": [_device_summary(hass, e) for e in _entries(hass)]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/device_status", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_device_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry, device = _device(hass, msg["entry_id"])
+    if device is None:
+        connection.send_error(msg["id"], "not_found", "Device not loaded")
+        return
+    if not device.connected:
+        connection.send_error(msg["id"], "asleep", "The device is not connected (asleep)")
+        return
+    try:
+        connection.send_result(msg["id"], await device.get_status())
+    except WbSmarthomeError as err:
+        connection.send_error(msg["id"], "device_error", str(err))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/reboot", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_reboot(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry, device = _device(hass, msg["entry_id"])
+    if device is None or not device.connected:
+        connection.send_error(msg["id"], "not_connected", "The device is not connected")
+        return
+    try:
+        await device.reboot()
+    except WbSmarthomeError as err:
+        connection.send_error(msg["id"], "device_error", str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/clear_queue", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@callback
+def ws_clear_queue(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry, device = _device(hass, msg["entry_id"])
+    if device is None:
+        connection.send_error(msg["id"], "not_found", "Device not loaded")
+        return
+    device.clear_queue()
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/reload", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_reload(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], "not_found", "Unknown entry")
+        return
+    await hass.config_entries.async_reload(entry.entry_id)
+    connection.send_result(msg["id"])

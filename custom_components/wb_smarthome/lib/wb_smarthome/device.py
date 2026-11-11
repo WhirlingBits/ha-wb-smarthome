@@ -26,6 +26,11 @@ from .const import (
     METHOD_HUB_SET_CONFIG,
     METHOD_SLEEP,
     METHOD_STAY_AWAKE,
+    METHOD_SYS_FACTORY_RESET,
+    METHOD_SYS_GET_CONFIG,
+    METHOD_SYS_REBOOT,
+    METHOD_SYS_SET_CONFIG,
+    METHOD_SYS_STATUS,
     NOTIFY_DEVICE,
     NOTIFY_EVENT,
     NOTIFY_STATE,
@@ -625,6 +630,29 @@ class WbSmarthomeDevice:
     async def stay_awake(self, seconds: int) -> int:
         result = await self.call(METHOD_STAY_AWAKE, {"seconds": seconds})
         return int(result.get("until", 0))
+
+    def clear_queue(self) -> None:
+        """Drop the commands queued for a sleeping device."""
+        self._queued.clear()
+
+    # Device administration (web UI methods, firmware with CONFIG_SH_LOCAL_API_WEBUI)
+    async def get_status(self) -> dict[str, Any]:
+        """Sys.GetStatus: uptime, heap, Wi-Fi, reset reason, firmware."""
+        return await self.call(METHOD_SYS_STATUS)
+
+    async def get_config(self) -> dict[str, Any]:
+        """Sys.GetConfig: name, Wi-Fi, MQTT, API token state (no secrets)."""
+        return await self.call(METHOD_SYS_GET_CONFIG)
+
+    async def set_config(self, **sections: Any) -> dict[str, Any]:
+        """Sys.SetConfig, e.g. ``set_config(name="Kitchen")``; needs a restart."""
+        return await self.call(METHOD_SYS_SET_CONFIG, sections)
+
+    async def reboot(self) -> None:
+        await self.call(METHOD_SYS_REBOOT)
+
+    async def factory_reset(self) -> None:
+        await self.call(METHOD_SYS_FACTORY_RESET)
 
     async def sleep(self) -> None:
         """Device.Sleep: end the wake window. A connection opened by us is closed right away,

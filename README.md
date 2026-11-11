@@ -12,6 +12,13 @@ local push over WebSocket, no MQTT broker, no cloud.
 Devices that only use the MQTT transport of the firmware don't need this integration: they appear in the
 MQTT integration through MQTT discovery.
 
+## Overview page
+
+The integration adds **WB Smarthome** to the sidebar (administrators only): all devices with connection state
+(connected, sleeping, unavailable), battery, firmware, address, wake-up period, last seen, hub connection and the
+commands waiting for a sleeping device. Per device: open its web UI, open the device page, show its status
+(uptime, heap, Wi-Fi), restart it (while it is awake), reload it, discard waiting commands.
+
 ## Battery powered devices
 
 Battery devices sleep and connect to Home Assistant on every wake-up (protocol section 13):

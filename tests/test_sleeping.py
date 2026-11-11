@@ -21,6 +21,7 @@ from .conftest import wait_for
 async def hub_base_url(hass: HomeAssistant, hass_client_no_auth, socket_enabled) -> str:
     """Serve the HTTP server of Home Assistant on a real port and make it the internal URL."""
     assert await async_setup_component(hass, "http", {})
+    assert await async_setup_component(hass, "websocket_api", {})
     # The test server freezes the router when it starts (Home Assistant itself does not): register first
     async_get_hub(hass)
     client = await hass_client_no_auth()

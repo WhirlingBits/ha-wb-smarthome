@@ -20,6 +20,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import CONF_HUB_TOKEN, DOMAIN, SAVE_DELAY, STORAGE_VERSION
 from .hub_support import async_configure_hub, async_get_hub
+from .panel import async_setup_panel
 from .lib.wb_smarthome import InvalidAuth, WbSmarthomeDevice, WbSmarthomeError
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ def device_store(hass: HomeAssistant, device_id: str) -> Store:
 
 async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) -> bool:
     """Connect to the device (or wait for a sleeping one) and create its entities."""
+    await async_setup_panel(hass)
     device = WbSmarthomeDevice(
         entry.data[CONF_HOST],
         entry.data[CONF_PORT],

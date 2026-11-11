@@ -18,6 +18,11 @@ METHOD_SLEEP = "Device.Sleep"
 METHOD_STAY_AWAKE = "Device.StayAwake"
 METHOD_HUB_GET_CONFIG = "Hub.GetConfig"
 METHOD_HUB_SET_CONFIG = "Hub.SetConfig"
+METHOD_SYS_STATUS = "Sys.GetStatus"
+METHOD_SYS_GET_CONFIG = "Sys.GetConfig"
+METHOD_SYS_SET_CONFIG = "Sys.SetConfig"
+METHOD_SYS_REBOOT = "Sys.Reboot"
+METHOD_SYS_FACTORY_RESET = "Sys.FactoryReset"
 
 # Notifications
 NOTIFY_STATE = "NotifyState"
