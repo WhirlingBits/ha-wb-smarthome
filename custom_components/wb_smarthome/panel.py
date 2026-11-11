@@ -60,7 +60,7 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         frontend_url_path=PANEL_URL_PATH,
         webcomponent_name=PANEL_COMPONENT,
         sidebar_title="WB Smarthome",
-        sidebar_icon="mdi:chip",
+        sidebar_icon="mdi:home-automation",
         module_url=f"{STATIC_URL}/{PANEL_COMPONENT}.js?v={version}",
         require_admin=True,
     )

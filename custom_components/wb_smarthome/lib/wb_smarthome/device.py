@@ -125,6 +125,7 @@ class WbSmarthomeDevice:
         self._syncing = False
         self._buffered: list[dict[str, Any]] = []
         self._queued: dict[tuple[str, str | None], Any] = {}
+        self._queued_calls: dict[str, dict[str, Any] | None] = {}   # method -> params, for sleeping devices
         self._last_available = False
 
         self.info: DeviceInfo | None = None
@@ -166,6 +167,18 @@ class WbSmarthomeDevice:
     @property
     def queued_commands(self) -> dict[tuple[str, str | None], Any]:
         return dict(self._queued)
+
+    @property
+    def queued_calls(self) -> dict[str, dict[str, Any] | None]:
+        return dict(self._queued_calls)
+
+    def queue_call(self, method: str, params: dict[str, Any] | None = None) -> None:
+        """Run a request at the next wake-up of a sleeping device (e.g. Sys.SetConfig, Sys.Reboot).
+
+        A newer call of the same method replaces the older one. Sys.Reboot always runs last.
+        """
+        self._queued_calls.pop(method, None)
+        self._queued_calls[method] = params
 
     def _sleep_grace(self) -> float:
         assert self.info is not None
@@ -452,6 +465,15 @@ class WbSmarthomeDevice:
                 except RpcError as err:
                     _LOGGER.warning("Queued command %s=%s rejected: %s", entity_id, value, err)
                 self._queued.pop((entity_id, channel), None)
+            calls = sorted(self._queued_calls.items(), key=lambda c: c[0] == METHOD_SYS_REBOOT)
+            for method, params in calls:
+                try:
+                    await self.call(method, params)
+                except RpcError as err:
+                    _LOGGER.warning("Queued %s rejected: %s", method, err)
+                self._queued_calls.pop(method, None)
+                if method == METHOD_SYS_REBOOT:
+                    return            # restarts: no Device.Sleep
             if self.sleeping_device and self.auto_sleep:
                 await self.sleep()
         except WbSmarthomeError as err:
@@ -632,8 +654,9 @@ class WbSmarthomeDevice:
         return int(result.get("until", 0))
 
     def clear_queue(self) -> None:
-        """Drop the commands queued for a sleeping device."""
+        """Drop the commands and calls queued for a sleeping device."""
         self._queued.clear()
+        self._queued_calls.clear()
 
     # Device administration (web UI methods, firmware with CONFIG_SH_LOCAL_API_WEBUI)
     async def get_status(self) -> dict[str, Any]:

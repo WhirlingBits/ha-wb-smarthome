@@ -7,12 +7,14 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .lib.wb_smarthome import (
     API_VERSION,
+    RpcError,
     CannotConnect,
     DeviceInfo,
     InvalidAuth,
@@ -33,6 +35,11 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
     """Add a device manually or after mDNS discovery."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return WbSmarthomeOptionsFlow()
 
     def __init__(self) -> None:
         self._host: str | None = None
@@ -196,3 +203,173 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"name": entry.title},
             errors=errors,
         )
+
+
+class WbSmarthomeOptionsFlow(OptionsFlow):
+    """Configure: the connection of Home Assistant and the settings of the device.
+
+    Device settings go to the device with Sys.SetConfig (they take effect after a
+    restart). A sleeping device gets them at its next wake-up.
+    """
+
+    def __init__(self) -> None:
+        self._device_config: dict[str, Any] | None = None
+
+    @property
+    def _device(self) -> WbSmarthomeDevice | None:
+        entry = self.config_entry
+        return getattr(entry, "runtime_data", None) if entry.state is ConfigEntryState.LOADED else None
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="init", menu_options=["device", "connection"])
+
+    # ------------------------------------------------------------------
+    async def async_step_connection(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        entry = self.config_entry
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host, port = user_input[CONF_HOST].strip(), user_input[CONF_PORT]
+            token = user_input.get(CONF_TOKEN) or None
+            sleeping = self._device is not None and self._device.sleeping_device and not self._device.connected
+            if not sleeping:
+                device = WbSmarthomeDevice(host, port, token, session=async_get_clientsession(self.hass))
+                device.auto_sleep = False
+                try:
+                    await device.connect(reconnect=False)
+                    if device.info and device.info.id != entry.unique_id:
+                        errors["base"] = "wrong_device"
+                except InvalidAuth:
+                    errors["base"] = "invalid_auth"
+                except WbSmarthomeError:
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await device.disconnect()
+            if not errors:
+                data = {**entry.data, CONF_HOST: host, CONF_PORT: port}
+                data.pop(CONF_TOKEN, None)
+                if token:
+                    data[CONF_TOKEN] = token
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_create_entry(data=dict(entry.options))
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_HOST, default=entry.data[CONF_HOST]): str,
+                vol.Required(CONF_PORT, default=entry.data[CONF_PORT]): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+                vol.Optional(CONF_TOKEN, description={"suggested_value": entry.data.get(CONF_TOKEN, "")}): str,
+            }
+        )
+        return self.async_show_form(step_id="connection", data_schema=schema, errors=errors)
+
+    # ------------------------------------------------------------------
+    async def async_step_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        device = self._device
+        if device is None or device.info is None:
+            return self.async_abort(reason="not_loaded")
+        errors: dict[str, str] = {}
+        awake = device.connected
+
+        if self._device_config is None and awake:
+            try:
+                self._device_config = await device.get_config()
+            except RpcError:
+                return self.async_abort(reason="no_device_settings")
+            except WbSmarthomeError:
+                awake = False
+        current = self._device_config or {}
+        mqtt_available = bool(current.get("mqtt", {}).get("available"))
+
+        if user_input is not None:
+            params = self._changed_settings(user_input, current, mqtt_available)
+            restart = user_input.get("restart", True)
+            if params or restart:
+                try:
+                    if device.connected:
+                        if params:
+                            await device.set_config(**params)
+                        if restart:
+                            await device.reboot()
+                    else:
+                        if params:
+                            device.queue_call("Sys.SetConfig", params)
+                        if restart:
+                            device.queue_call("Sys.Reboot")
+                except RpcError as err:
+                    _LOGGER.warning("Settings rejected by %s: %s", device.host, err)
+                    errors["base"] = "invalid_settings"
+                except WbSmarthomeError:
+                    errors["base"] = "cannot_connect"
+            if not errors:
+                if "api" in params:
+                    # Keep access after the restart: Home Assistant uses the new token too
+                    data = {**self.config_entry.data}
+                    data.pop(CONF_TOKEN, None)
+                    if params["api"]["token"]:
+                        data[CONF_TOKEN] = params["api"]["token"]
+                    self.hass.config_entries.async_update_entry(self.config_entry, data=data)
+                return self.async_create_entry(data=dict(self.config_entry.options))
+
+        fields: dict[Any, Any] = {
+            vol.Optional("name", description={"suggested_value": current.get("name", device.info.name)}): str,
+            vol.Optional("wifi_ssid", description={"suggested_value": current.get("wifi", {}).get("ssid", "")}): str,
+            vol.Optional("wifi_password"): str,
+        }
+        if mqtt_available or not awake:
+            m = current.get("mqtt", {})
+            fields.update(
+                {
+                    vol.Optional("mqtt_uri", description={"suggested_value": m.get("uri", "")}): str,
+                    vol.Optional("mqtt_port", description={"suggested_value": m.get("port", 0)}): vol.All(
+                        vol.Coerce(int), vol.Range(min=0, max=65535)
+                    ),
+                    vol.Optional("mqtt_username", description={"suggested_value": m.get("username", "")}): str,
+                    vol.Optional("mqtt_password"): str,
+                    vol.Optional("mqtt_topic", description={"suggested_value": m.get("topic", "")}): str,
+                }
+            )
+        fields.update(
+            {
+                vol.Optional("api_token"): str,
+                vol.Optional("api_token_remove", default=False): bool,
+                vol.Optional("restart", default=True): bool,
+            }
+        )
+        return self.async_show_form(
+            step_id="device",
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={"name": device.info.name},
+        )
+
+    @staticmethod
+    def _changed_settings(user_input: dict[str, Any], current: dict[str, Any], mqtt_available: bool) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        name = (user_input.get("name") or "").strip()
+        if name and name != current.get("name"):
+            params["name"] = name
+        ssid = (user_input.get("wifi_ssid") or "").strip()
+        wifi_password = user_input.get("wifi_password") or ""
+        if ssid and (ssid != current.get("wifi", {}).get("ssid") or wifi_password):
+            params["wifi"] = {"ssid": ssid}
+            if wifi_password:
+                params["wifi"]["password"] = wifi_password
+        m = current.get("mqtt", {})
+        mqtt_keys = ("mqtt_uri", "mqtt_port", "mqtt_username", "mqtt_topic")
+        if any(k in user_input for k in mqtt_keys) and (mqtt_available or not current):
+            new = {
+                "uri": (user_input.get("mqtt_uri") or "").strip(),
+                "port": int(user_input.get("mqtt_port") or 0),
+                "username": user_input.get("mqtt_username") or "",
+                "topic": (user_input.get("mqtt_topic") or "").strip(),
+            }
+            changed = (new["uri"] != m.get("uri", "") or new["port"] != m.get("port", 0)
+                       or new["username"] != m.get("username", "") or new["topic"] != m.get("topic", ""))
+            if new["uri"] and new["topic"] and (changed or user_input.get("mqtt_password")):
+                params["mqtt"] = new
+                if user_input.get("mqtt_password"):
+                    params["mqtt"]["password"] = user_input["mqtt_password"]
+        if user_input.get("api_token_remove"):
+            params["api"] = {"token": ""}
+        elif user_input.get("api_token"):
+            params["api"] = {"token": user_input["api_token"]}
+        return params

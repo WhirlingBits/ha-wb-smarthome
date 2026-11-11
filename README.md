@@ -1,3 +1,5 @@
+<img src="custom_components/wb_smarthome/brand/logo.png" alt="WB Smarthome" height="80">
+
 # WB Smarthome for Home Assistant
 
 Native Home Assistant integration for Whirlingbits devices with the
@@ -11,6 +13,18 @@ local push over WebSocket, no MQTT broker, no cloud.
 
 Devices that only use the MQTT transport of the firmware don't need this integration: they appear in the
 MQTT integration through MQTT discovery.
+
+## Configuration page
+
+*Settings → Devices & services → WB Smarthome → Configure* has two pages:
+
+- **Device settings:** name, Wi-Fi, MQTT broker and access token **on the device** (`Sys.SetConfig`), optionally
+  followed by a restart. A battery device receives them at its next wake-up. When the access token changes,
+  Home Assistant stores the new one too, so it keeps access after the restart.
+- **Connection of Home Assistant:** address, port and access token Home Assistant uses.
+
+The integration brings its own logo (`custom_components/wb_smarthome/brand/`). Home Assistant shows it in versions
+that load brand images of custom integrations (tested with 2026.8; 2026.2 does not).
 
 ## Overview page
 

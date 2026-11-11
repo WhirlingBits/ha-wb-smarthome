@@ -40,5 +40,52 @@
       "unsupported_api": "The device uses a newer protocol version. Update the integration.",
       "wrong_device": "The address now belongs to a different device."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure",
+        "menu_options": {
+          "device": "Device settings",
+          "connection": "Connection of Home Assistant"
+        }
+      },
+      "connection": {
+        "title": "Connection",
+        "description": "Address of the device and the access token Home Assistant uses.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "token": "Access token"
+        }
+      },
+      "device": {
+        "title": "Settings of {name}",
+        "description": "Stored on the device, they take effect after a restart. Empty fields stay unchanged. Battery powered devices receive the changes at their next wake-up.",
+        "data": {
+          "name": "Name",
+          "wifi_ssid": "Wi-Fi name (SSID)",
+          "wifi_password": "Wi-Fi password (empty: keep)",
+          "mqtt_uri": "MQTT broker (mqtt://host)",
+          "mqtt_port": "MQTT port (0: from the address)",
+          "mqtt_username": "MQTT user",
+          "mqtt_password": "MQTT password (empty: keep)",
+          "mqtt_topic": "MQTT base topic",
+          "api_token": "New access token of the device (empty: keep)",
+          "api_token_remove": "Remove the access token",
+          "restart": "Restart the device afterwards"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "wrong_device": "The address belongs to a different device.",
+      "invalid_settings": "The device rejected the settings."
+    },
+    "abort": {
+      "not_loaded": "The device is not loaded.",
+      "no_device_settings": "The firmware of this device has no settings (web UI disabled)."
+    }
   }
 }

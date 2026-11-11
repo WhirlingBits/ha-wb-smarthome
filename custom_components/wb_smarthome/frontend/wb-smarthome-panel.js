@@ -8,7 +8,7 @@ const TEXTS = {
     battery: "Battery", firmware: "Firmware", address: "Address", wakeup: "Wake-up", always_on: "always on",
     last_seen: "Last seen", hub: "Hub connection", yes: "yes", no: "no", queued: "Waiting for the next wake-up",
     discard: "Discard", web_ui: "Web UI", device_page: "Device", status: "Status", restart: "Restart",
-    reload: "Reload", confirm_restart: "Restart {0}?", uptime: "Uptime", heap: "Free heap", wifi: "Wi-Fi",
+    reload: "Reload", settings: "Settings", confirm_restart: "Restart {0}?", uptime: "Uptime", heap: "Free heap", wifi: "Wi-Fi",
     reset: "Last reset", entities: "Entities", never: "never", ago: "{0} ago", error: "Error: ",
     restart_sleeping: "Asleep: restart is possible while the device is awake",
   },
@@ -18,7 +18,7 @@ const TEXTS = {
     battery: "Batterie", firmware: "Firmware", address: "Adresse", wakeup: "Aufwachen", always_on: "immer an",
     last_seen: "Zuletzt gesehen", hub: "Hub-Verbindung", yes: "ja", no: "nein", queued: "Wartet auf das nächste Aufwachen",
     discard: "Verwerfen", web_ui: "Weboberfläche", device_page: "Gerät", status: "Status", restart: "Neu starten",
-    reload: "Neu laden", confirm_restart: "{0} neu starten?", uptime: "Laufzeit", heap: "Freier Speicher", wifi: "WLAN",
+    reload: "Neu laden", settings: "Einstellungen", confirm_restart: "{0} neu starten?", uptime: "Laufzeit", heap: "Freier Speicher", wifi: "WLAN",
     reset: "Letzter Reset", entities: "Entities", never: "nie", ago: "vor {0}", error: "Fehler: ",
     restart_sleeping: "Schläft: Neustart ist möglich, solange das Gerät wach ist",
   },
@@ -208,6 +208,7 @@ class WbSmarthomePanel extends HTMLElement {
           <button data-act="status" data-entry="${d.entry_id}" ${canTalk ? "" : "disabled"}>${esc(this._t("status"))}</button>
           <button data-act="restart" data-entry="${d.entry_id}" data-name="${esc(d.name || d.title)}" ${canTalk ? "" : "disabled"}
             title="${canTalk ? "" : esc(this._t("restart_sleeping"))}">${esc(this._t("restart"))}</button>
+          <button data-act="settings" data-entry="${d.entry_id}">${esc(this._t("settings"))}</button>
           <button data-act="reload" data-entry="${d.entry_id}">${esc(this._t("reload"))}</button>
         </div></div>`;
     }).join("");
@@ -218,6 +219,7 @@ class WbSmarthomePanel extends HTMLElement {
         case "status": this._toggleStatus(entry); break;
         case "restart": if (confirm(this._t("confirm_restart", b.dataset.name))) this._action("wb_smarthome/reboot", entry); break;
         case "reload": this._action("wb_smarthome/reload", entry); break;
+        case "settings": this._navigate(`/config/integrations/integration/wb_smarthome#config_entry=${entry}`); break;
         case "clear": this._action("wb_smarthome/clear_queue", entry); break;
       }
     }));
