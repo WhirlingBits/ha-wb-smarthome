@@ -11,21 +11,24 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFl
 from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .lib.wb_smarthome import (
     API_VERSION,
     RpcError,
     CannotConnect,
     DeviceInfo,
+    FirmwareError,
     InvalidAuth,
     UnsupportedApiVersion,
     WbSmarthomeDevice,
     WbSmarthomeError,
+    fetch_manifest,
     generate_token,
 )
 
 from . import device_store
-from .const import CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .const import CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
 from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
@@ -221,7 +224,52 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
         return getattr(entry, "runtime_data", None) if entry.state is ConfigEntryState.LOADED else None
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["device", "connection"])
+        return self.async_show_menu(step_id="init", menu_options=["device", "firmware", "connection"])
+
+    # ------------------------------------------------------------------
+    async def async_step_firmware(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Manifest of the firmware updates (protocol section 14) and optional credentials of the registry."""
+        options = dict(self.config_entry.options)
+        errors: dict[str, str] = {}
+        placeholders = {"error": ""}
+        if user_input is not None:
+            url = (user_input.get(CONF_FIRMWARE_URL) or "").strip()
+            header = (user_input.get(CONF_FIRMWARE_HEADER) or "").strip()
+            if not url:
+                options.pop(CONF_FIRMWARE_URL, None)
+                options.pop(CONF_FIRMWARE_HEADER, None)
+                return self.async_create_entry(data=options)
+            try:
+                manifest = await fetch_manifest(async_get_clientsession(self.hass), url, header or None)
+            except FirmwareError as err:
+                errors["base"] = "firmware_manifest"
+                placeholders["error"] = str(err)
+            else:
+                device = self._device
+                model = device.info.model if device and device.info else None
+                if model is not None and not manifest.matches(model):
+                    errors["base"] = "firmware_model"
+                    placeholders["error"] = f"{manifest.model} ≠ {model}"
+            if not errors:
+                options[CONF_FIRMWARE_URL] = url
+                if header:
+                    options[CONF_FIRMWARE_HEADER] = header
+                else:
+                    options.pop(CONF_FIRMWARE_HEADER, None)
+                return self.async_create_entry(data=options)
+        schema = vol.Schema(
+            {
+                vol.Optional(
+                    CONF_FIRMWARE_URL, description={"suggested_value": options.get(CONF_FIRMWARE_URL, "")}
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                vol.Optional(
+                    CONF_FIRMWARE_HEADER, description={"suggested_value": options.get(CONF_FIRMWARE_HEADER, "")}
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            }
+        )
+        return self.async_show_form(
+            step_id="firmware", data_schema=schema, errors=errors, description_placeholders=placeholders
+        )
 
     # ------------------------------------------------------------------
     async def async_step_connection(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

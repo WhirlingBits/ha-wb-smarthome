@@ -24,6 +24,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import CONF_HUB_TOKEN, DOMAIN, safe_url
@@ -91,6 +92,9 @@ def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
         None,
     )
     port = entry.data.get(CONF_PORT) or 80
+    firmware_entity = er.async_get(hass).async_get_entity_id("update", DOMAIN, f"{info.id}#firmware")
+    firmware_state = hass.states.get(firmware_entity) if firmware_entity else None
+    latest = firmware_state.attributes.get("latest_version") if firmware_state else None
     summary.update(
         {
             "device_id": ha_device.id if ha_device else None,
@@ -107,6 +111,8 @@ def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
             "last_seen": device.last_seen,
             "battery": battery,
             "entities": len(device.entities),
+            "firmware_latest": latest,
+            "update": device.update_progress,
             "queued": [
                 {"entity": i, "channel": c, "value": v if isinstance(v, (str, int, float, bool)) else str(v)}
                 for (i, c), v in device.queued_commands.items()

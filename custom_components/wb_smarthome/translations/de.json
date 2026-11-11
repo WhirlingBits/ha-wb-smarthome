@@ -47,6 +47,7 @@
         "title": "Konfigurieren",
         "menu_options": {
           "device": "Geräteeinstellungen",
+          "firmware": "Firmware-Updates",
           "connection": "Verbindung von Home Assistant"
         }
       },
@@ -75,13 +76,23 @@
           "api_token_remove": "Zugriffstoken entfernen",
           "restart": "Gerät danach neu starten"
         }
+      },
+      "firmware": {
+        "title": "Firmware-Updates",
+        "description": "Home Assistant liest das Firmware-Manifest (Protokoll Abschnitt 14) und bietet neuere Versionen als Update an. Bei der Installation lädt und prüft Home Assistant die Firmware, das Gerät holt sie sich von Home Assistant; batteriebetriebene Geräte beim nächsten Aufwachen. Leere Adresse: keine Firmware-Updates.",
+        "data": {
+          "firmware_url": "Adresse des Manifests (manifest.json)",
+          "firmware_header": "HTTP-Header für den Download (optional, z. B. PRIVATE-TOKEN: …)"
+        }
       }
     },
     "error": {
       "cannot_connect": "Verbindung fehlgeschlagen",
       "invalid_auth": "Ungültiges Token",
       "wrong_device": "Unter dieser Adresse ist ein anderes Gerät.",
-      "invalid_settings": "Das Gerät hat die Einstellungen abgelehnt."
+      "invalid_settings": "Das Gerät hat die Einstellungen abgelehnt.",
+      "firmware_manifest": "Das Manifest kann nicht gelesen werden: {error}",
+      "firmware_model": "Das Manifest ist für ein anderes Modell: {error}"
     },
     "abort": {
       "not_loaded": "Das Gerät ist nicht geladen.",

@@ -10,6 +10,13 @@ HUB_PATH = "/api/wb_smarthome/ws"
 CONF_HUB_TOKEN = "hub_token"
 
 DATA_HUB = "hub"
+
+# Firmware updates (protocol section 14)
+CONF_FIRMWARE_URL = "firmware_url"          # manifest
+CONF_FIRMWARE_HEADER = "firmware_header"    # optional "Name: value" for the registry
+FIRMWARE_PATH = "/api/wb_smarthome/firmware/{token}"
+FIRMWARE_TTL = 7 * 24 * 3600                # sleeping devices fetch it at a later wake-up
+FIRMWARE_SCAN_INTERVAL = 6 * 3600
 STORAGE_VERSION = 1
 SAVE_DELAY = 10
 

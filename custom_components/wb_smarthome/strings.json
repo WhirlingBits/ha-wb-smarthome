@@ -47,6 +47,7 @@
         "title": "Configure",
         "menu_options": {
           "device": "Device settings",
+          "firmware": "Firmware updates",
           "connection": "Connection of Home Assistant"
         }
       },
@@ -75,13 +76,23 @@
           "api_token_remove": "Remove the access token",
           "restart": "Restart the device afterwards"
         }
+      },
+      "firmware": {
+        "title": "Firmware updates",
+        "description": "Home Assistant reads the firmware manifest (protocol section 14) and offers newer versions as an update. On install it downloads and checks the firmware and the device fetches it from Home Assistant; battery powered devices at their next wake-up. Empty address: no firmware updates.",
+        "data": {
+          "firmware_url": "Address of the manifest (manifest.json)",
+          "firmware_header": "HTTP header for the download (optional, e.g. PRIVATE-TOKEN: …)"
+        }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
       "wrong_device": "The address belongs to a different device.",
-      "invalid_settings": "The device rejected the settings."
+      "invalid_settings": "The device rejected the settings.",
+      "firmware_manifest": "The manifest cannot be read: {error}",
+      "firmware_model": "The manifest is for another model: {error}"
     },
     "abort": {
       "not_loaded": "The device is not loaded.",

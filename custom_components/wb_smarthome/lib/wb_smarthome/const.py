@@ -23,12 +23,14 @@ METHOD_SYS_GET_CONFIG = "Sys.GetConfig"
 METHOD_SYS_SET_CONFIG = "Sys.SetConfig"
 METHOD_SYS_REBOOT = "Sys.Reboot"
 METHOD_SYS_FACTORY_RESET = "Sys.FactoryReset"
+METHOD_SYS_UPDATE = "Sys.Update"
 
 # Notifications
 NOTIFY_STATE = "NotifyState"
 NOTIFY_EVENT = "NotifyEvent"
 NOTIFY_DEVICE = "NotifyDevice"
 NOTIFY_WAKE = "NotifyWake"
+NOTIFY_UPDATE = "NotifyUpdate"
 
 # Sleeping devices (protocol section 13)
 SLEEP_GRACE_FACTOR = 1.5

@@ -11,6 +11,8 @@ const TEXTS = {
     reload: "Reload", settings: "Settings", confirm_restart: "Restart {0}?", uptime: "Uptime", heap: "Free heap", wifi: "Wi-Fi",
     reset: "Last reset", entities: "Entities", never: "never", ago: "{0} ago", error: "Error: ",
     restart_sleeping: "Asleep: restart is possible while the device is awake",
+    update: "Firmware update", update_available: "{0} available", update_queued: "at the next wake-up",
+    update_downloading: "downloading {0} %", update_done: "installed, restarting", update_failed: "failed: {0}",
   },
   de: {
     title: "WB Smarthome", empty: "Noch keine Geräte. Unter Einstellungen → Geräte & Dienste hinzufügen.",
@@ -21,6 +23,8 @@ const TEXTS = {
     reload: "Neu laden", settings: "Einstellungen", confirm_restart: "{0} neu starten?", uptime: "Laufzeit", heap: "Freier Speicher", wifi: "WLAN",
     reset: "Letzter Reset", entities: "Entities", never: "nie", ago: "vor {0}", error: "Fehler: ",
     restart_sleeping: "Schläft: Neustart ist möglich, solange das Gerät wach ist",
+    update: "Firmware-Update", update_available: "{0} verfügbar", update_queued: "beim nächsten Aufwachen",
+    update_downloading: "lädt {0} %", update_done: "installiert, startet neu", update_failed: "fehlgeschlagen: {0}",
   },
 };
 
@@ -161,6 +165,16 @@ class WbSmarthomePanel extends HTMLElement {
     return d.available ? "connected" : "unavailable";
   }
 
+  _updateRow(d) {
+    const u = d.update;
+    if (u && u.state === "queued") return [this._t("update"), this._t("update_queued")];
+    if (u && u.state === "downloading") return [this._t("update"), this._t("update_downloading", u.progress ?? 0)];
+    if (u && u.state === "done") return [this._t("update"), this._t("update_done")];
+    if (u && u.state === "failed") return [this._t("update"), this._t("update_failed", u.error || "")];
+    if (d.firmware_latest && d.firmware_latest !== d.sw_version) return [this._t("update"), this._t("update_available", d.firmware_latest)];
+    return null;
+  }
+
   _renderDevices() {
     const box = this.shadowRoot.getElementById("devices");
     if (!box) return;
@@ -180,6 +194,7 @@ class WbSmarthomePanel extends HTMLElement {
         d.last_seen ? [this._t("last_seen"), this._t("ago", duration(now - d.last_seen))] : null,
         d.sleep > 0 ? [this._t("hub"), this._t(d.hub ? "yes" : "no")] : null,
         d.entities != null ? [this._t("entities"), d.entities] : null,
+        this._updateRow(d),
       ].filter(Boolean);
       const queue = (d.queued || []).length
         ? `<div class="queue">${esc(this._t("queued"))}:<br>${d.queued.map((q) =>

@@ -27,6 +27,7 @@ from .const import (
     METHOD_SLEEP,
     METHOD_STAY_AWAKE,
     METHOD_SYS_FACTORY_RESET,
+    METHOD_SYS_UPDATE,
     METHOD_SYS_GET_CONFIG,
     METHOD_SYS_REBOOT,
     METHOD_SYS_SET_CONFIG,
@@ -34,6 +35,7 @@ from .const import (
     NOTIFY_DEVICE,
     NOTIFY_EVENT,
     NOTIFY_STATE,
+    NOTIFY_UPDATE,
     NOTIFY_WAKE,
     RPC_PATH,
     SLEEP_GRACE_FACTOR,
@@ -51,6 +53,9 @@ EventCallback = Callable[[str, str, str | None], None]
 AvailabilityCallback = Callable[[bool], None]
 """(available) - also called when a sleeping device connects or goes to sleep"""
 DeviceCallback = Callable[[], None]
+"""Called after the device changed its entities (reload of the entities needed)."""
+UpdateCallback = Callable[["dict[str, Any] | None"], None]
+"""Progress of a firmware update: {"state": queued|downloading|done|failed, "progress": 0..100, "error"?}"""
 
 RECONNECT_DELAYS = (1, 2, 5, 10, 30, 60)
 HEARTBEAT = 30.0
@@ -139,6 +144,8 @@ class WbSmarthomeDevice:
         self._event_cbs: list[EventCallback] = []
         self._availability_cbs: list[AvailabilityCallback] = []
         self._device_cbs: list[DeviceCallback] = []
+        self._update_cbs: list[UpdateCallback] = []
+        self.update_progress: dict[str, Any] | None = None   # firmware update (protocol section 14)
 
     # ------------------------------------------------------------------
     # Properties
@@ -206,6 +213,20 @@ class WbSmarthomeDevice:
     def subscribe_device(self, cb: DeviceCallback) -> Callable[[], None]:
         """Called after the device changed its entities and they were loaded again."""
         return self._subscribe(self._device_cbs, cb)
+
+    def subscribe_update(self, cb: UpdateCallback) -> Callable[[], None]:
+        """Called with :attr:`update_progress` when a firmware update is queued, progresses or ends."""
+        return self._subscribe(self._update_cbs, cb)
+
+    def _set_update(self, progress: dict[str, Any] | None) -> None:
+        if progress != self.update_progress:
+            self.update_progress = progress
+            self._fire(self._update_cbs, progress)
+
+    def _new_connection(self) -> None:
+        """The device (re)connected: an update that was running has ended (restart, or aborted)."""
+        if self.update_progress is not None and self.update_progress.get("state") in ("downloading", "done"):
+            self._set_update(None)
 
     @staticmethod
     def _subscribe(lst: list[Any], cb: Any) -> Callable[[], None]:
@@ -377,6 +398,7 @@ class WbSmarthomeDevice:
             await ws.close()
             raise
         self._seen()
+        self._new_connection()
         _LOGGER.debug("Connected to %s (%s)", self.info.id if self.info else "?", self.base_url)
         self._availability_changed()
         if self.sleeping_device:
@@ -422,6 +444,7 @@ class WbSmarthomeDevice:
         if self._reconnect_task is not None:
             self._reconnect_task.cancel()
             self._reconnect_task = None
+        self._new_connection()
         self._handle_wake(wake)
         self._wake_task = asyncio.get_running_loop().create_task(self._after_wake(wake))
         try:
@@ -433,9 +456,11 @@ class WbSmarthomeDevice:
     def _handle_wake(self, wake: dict[str, Any]) -> None:
         self._seen()
         if self.info is not None:
+            sw_version = wake.get("sw_version")
             self.info = DeviceInfo.from_dict(
                 {**self.info.to_dict(), "sleep": wake.get("sleep", self.info.sleep),
-                 "entities_hash": self.info.entities_hash}
+                 "entities_hash": self.info.entities_hash,
+                 "sw_version": sw_version if isinstance(sw_version, str) and sw_version else self.info.sw_version}
             )
         for s in wake.get("states") or []:
             if isinstance(s, dict) and isinstance(s.get("value"), str):
@@ -468,13 +493,24 @@ class WbSmarthomeDevice:
                 except RpcError as err:
                     _LOGGER.warning("Queued command %s=%s rejected: %s", entity_id, value, err)
                 self._queued.pop((entity_id, channel), None)
-            calls = sorted(self._queued_calls.items(), key=lambda c: c[0] == METHOD_SYS_REBOOT)
+            # Firmware update and restart last; the update restarts the device itself
+            order = {METHOD_SYS_UPDATE: 1, METHOD_SYS_REBOOT: 2}
+            calls = sorted(self._queued_calls.items(), key=lambda c: order.get(c[0], 0))
             for method, params in calls:
                 try:
                     await self.call(method, params)
                 except RpcError as err:
                     _LOGGER.warning("Queued %s rejected: %s", method, err)
+                    self._queued_calls.pop(method, None)
+                    if method == METHOD_SYS_UPDATE:
+                        self._set_update({"state": "failed", "progress": 0, "error": err.message})
+                    continue
                 self._queued_calls.pop(method, None)
+                if method == METHOD_SYS_UPDATE:
+                    self._queued_calls.pop(METHOD_SYS_REBOOT, None)
+                    if self.update_progress is None or self.update_progress.get("state") == "queued":
+                        self._set_update({"state": "downloading", "progress": 0})
+                    return            # downloads and restarts: no Device.Sleep
                 if method == METHOD_SYS_REBOOT:
                     return            # restarts: no Device.Sleep
             if self.sleeping_device and self.auto_sleep:
@@ -577,6 +613,15 @@ class WbSmarthomeDevice:
                 self._resync_task = asyncio.get_running_loop().create_task(self._resync())
         elif method == NOTIFY_WAKE and isinstance(params, dict):
             self._handle_wake(params)
+        elif method == NOTIFY_UPDATE and isinstance(params, dict) and isinstance(params.get("state"), str):
+            progress = params.get("progress")
+            update: dict[str, Any] = {
+                "state": params["state"],
+                "progress": progress if isinstance(progress, int) and not isinstance(progress, bool) else 0,
+            }
+            if isinstance(params.get("error"), str):
+                update["error"] = params["error"]
+            self._set_update(update)
 
     async def _resync(self) -> None:
         try:
@@ -660,6 +705,32 @@ class WbSmarthomeDevice:
         """Drop the commands and calls queued for a sleeping device."""
         self._queued.clear()
         self._queued_calls.clear()
+        if self.update_progress is not None and self.update_progress.get("state") == "queued":
+            self._set_update(None)
+
+    async def update_firmware(
+        self, url: str, sha256: str, size: int | None = None, version: str | None = None, force: bool = False
+    ) -> bool:
+        """Sys.Update: the device downloads the image from ``url`` and restarts (protocol section 14).
+
+        Returns True when the device started the download (progress: :meth:`subscribe_update`),
+        False when it was queued for the next wake-up of a sleeping device.
+        """
+        params: dict[str, Any] = {"url": url, "sha256": sha256}
+        if size is not None:
+            params["size"] = size
+        if version is not None:
+            params["version"] = version
+        if force:
+            params["force"] = True
+        if not self.connected and self.sleeping_device:
+            self.queue_call(METHOD_SYS_UPDATE, params)
+            self._set_update({"state": "queued", "progress": 0})
+            return False
+        await self.call(METHOD_SYS_UPDATE, params)
+        if self.update_progress is None or self.update_progress.get("state") not in ("downloading", "done"):
+            self._set_update({"state": "downloading", "progress": 0})
+        return True
 
     # Device administration (web UI methods, firmware with CONFIG_SH_LOCAL_API_WEBUI)
     async def get_status(self) -> dict[str, Any]:

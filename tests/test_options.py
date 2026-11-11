@@ -12,7 +12,7 @@ from .conftest import setup_entry, wait_for
 async def open_step(hass: HomeAssistant, entry, step: str):
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert set(result["menu_options"]) == {"device", "connection"}
+    assert set(result["menu_options"]) == {"device", "firmware", "connection"}
     return await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": step})
 
 

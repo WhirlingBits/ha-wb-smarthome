@@ -18,7 +18,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_HUB_TOKEN, DOMAIN, SAVE_DELAY, STORAGE_VERSION, safe_url
+from .const import (
+    CONF_FIRMWARE_HEADER,
+    CONF_FIRMWARE_URL,
+    CONF_HUB_TOKEN,
+    DOMAIN,
+    SAVE_DELAY,
+    STORAGE_VERSION,
+    safe_url,
+)
 from .hub_support import async_configure_hub, async_get_hub
 from .panel import async_setup_panel
 from .lib.wb_smarthome import InvalidAuth, WbSmarthomeDevice, WbSmarthomeError
@@ -98,7 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
             pass
 
     entry.runtime_data = device
-    dr.async_get(hass).async_get_or_create(
+    registry_device = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, info.id)},
         connections={(dr.CONNECTION_NETWORK_MAC, info.mac)} if info.mac else set(),
@@ -116,6 +124,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
         store.async_delay_save(device.snapshot, SAVE_DELAY)
 
     @callback
+    def _version_check(*_args: object) -> None:
+        # After a firmware update: the device reports its new version on (re)connect or wake-up
+        current = device.info.sw_version if device.info else None
+        reg = dr.async_get(hass)
+        known = reg.async_get(registry_device.id)
+        if known is not None and current and known.sw_version != current:
+            _LOGGER.info("%s runs firmware %s now", info.id, current)
+            reg.async_update_device(known.id, sw_version=current)
+
+    firmware_options = (entry.options.get(CONF_FIRMWARE_URL), entry.options.get(CONF_FIRMWARE_HEADER))
+
+    async def _options_updated(hass: HomeAssistant, updated: WbSmarthomeConfigEntry) -> None:
+        if (updated.options.get(CONF_FIRMWARE_URL), updated.options.get(CONF_FIRMWARE_HEADER)) != firmware_options:
+            hass.config_entries.async_schedule_reload(updated.entry_id)
+
+    @callback
     def _device_changed() -> None:
         # New entity list (firmware update, new registration): save it and set up again
         _LOGGER.debug("%s changed its entities, reloading", info.id)
@@ -124,6 +148,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
 
     entry.async_on_unload(device.subscribe_state(_save))
     entry.async_on_unload(device.subscribe_availability(_save))
+    entry.async_on_unload(device.subscribe_availability(_version_check))
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
     entry.async_on_unload(device.subscribe_device(_device_changed))
     await store.async_save(device.snapshot())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
