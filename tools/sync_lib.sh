@@ -16,7 +16,7 @@ if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
 SRC_REPO=$(cd "${1:-$HERE/../wb-smarthome}" && pwd)
 SRC="$SRC_REPO/src/wb_smarthome"
 DST="$HERE/custom_components/wb_smarthome/lib/wb_smarthome"
-FILES="__init__.py const.py device.py exceptions.py firmware.py hub.py models.py py.typed"
+FILES="__init__.py const.py device.py display.py exceptions.py firmware.py hub.py models.py py.typed"
 
 [ -f "$SRC/device.py" ] || { echo "wb-smarthome not found at $SRC_REPO" >&2; exit 2; }
 

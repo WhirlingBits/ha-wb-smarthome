@@ -17,6 +17,9 @@ CONF_FIRMWARE_HEADER = "firmware_header"    # optional "Name: value" for the reg
 FIRMWARE_PATH = "/api/wb_smarthome/firmware/{token}"
 FIRMWARE_TTL = 7 * 24 * 3600                # sleeping devices fetch it at a later wake-up
 FIRMWARE_SCAN_INTERVAL = 6 * 3600
+# Displays (Tegulo): layout with the bound entities, see display_sync.py
+CONF_DISPLAY = "display"
+
 STORAGE_VERSION = 1
 SAVE_DELAY = 10
 

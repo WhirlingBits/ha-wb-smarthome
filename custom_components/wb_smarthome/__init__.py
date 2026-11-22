@@ -19,6 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    CONF_DISPLAY,
     CONF_FIRMWARE_HEADER,
     CONF_FIRMWARE_URL,
     CONF_HUB_TOKEN,
@@ -27,6 +28,7 @@ from .const import (
     STORAGE_VERSION,
     safe_url,
 )
+from .display_sync import DisplaySync
 from .hub_support import async_configure_hub, async_get_hub
 from .panel import async_setup_panel
 from .lib.wb_smarthome import InvalidAuth, WbSmarthomeDevice, WbSmarthomeError
@@ -134,10 +136,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
             reg.async_update_device(known.id, sw_version=current)
 
     firmware_options = (entry.options.get(CONF_FIRMWARE_URL), entry.options.get(CONF_FIRMWARE_HEADER))
+    display = DisplaySync(hass, entry, device)
 
     async def _options_updated(hass: HomeAssistant, updated: WbSmarthomeConfigEntry) -> None:
         if (updated.options.get(CONF_FIRMWARE_URL), updated.options.get(CONF_FIRMWARE_HEADER)) != firmware_options:
             hass.config_entries.async_schedule_reload(updated.entry_id)
+            return
+        if updated.options.get(CONF_DISPLAY) != display.config:
+            await display.async_set_config(updated.options.get(CONF_DISPLAY))
 
     @callback
     def _device_changed() -> None:
@@ -153,6 +159,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
     entry.async_on_unload(device.subscribe_device(_device_changed))
     await store.async_save(device.snapshot())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # Displays: layout and values; devices without Display.* are left alone
+    display.start()
+    entry.async_on_unload(display.stop)
     return True
 
 

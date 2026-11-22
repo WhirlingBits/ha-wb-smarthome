@@ -1,0 +1,149 @@
+"""Display devices (Tegulo): layout format, validation and the Display.* methods.
+
+The device shows a layout of pages with widgets on a grid; the client keeps
+the widget values up to date and handles taps (event entity
+``display_action``, value = widget id). Specification: docs/display-api.md of
+the tegulo-firmware repository. The limits and rules here are the same as in
+the firmware (ui/core/tg_model.c), so a layout that passes
+:func:`validate_layout` is accepted by the device.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import zlib
+from typing import Any
+
+METHOD_DISPLAY_GET_INFO = "Display.GetInfo"
+METHOD_DISPLAY_GET_LAYOUT = "Display.GetLayout"
+METHOD_DISPLAY_SET_LAYOUT = "Display.SetLayout"
+METHOD_DISPLAY_SET_VALUES = "Display.SetValues"
+
+#: Event entity of the device for taps; NotifyEvent value = widget id
+DISPLAY_ACTION_ENTITY = "display_action"
+
+MAX_PAGES = 16
+MAX_WIDGETS_PER_PAGE = 24
+MAX_GRID = 8
+MAX_ID_LEN = 23
+MAX_STATE_LEN = 63
+
+WIDGET_TYPES = ("clock", "tile", "sensor", "text", "button")
+ACTIONS = ("toggle", "press", "page")
+#: Actions the client executes (``page`` is handled on the device)
+CLIENT_ACTIONS = ("toggle", "press")
+
+_ID = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_ID_LEN)
+
+#: Keys of a widget that the device knows; everything else (e.g. ``entity_id``
+#: of the client's own configuration) is removed by :func:`device_layout`.
+_WIDGET_KEYS = ("id", "type", "label", "col", "row", "col_span", "row_span", "action", "target_page", "text")
+_PAGE_KEYS = ("id", "title", "nav", "grid")
+
+
+class LayoutError(ValueError):
+    """The layout breaks a rule of the device; the message names the page or widget."""
+
+
+def _int(value: Any, default: int, low: int, high: int, what: str) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise LayoutError(f"{what} must be an integer {low}..{high}")
+    return value
+
+
+def validate_layout(layout: Any) -> None:
+    """Raise :class:`LayoutError` when the device would reject @layout."""
+    if not isinstance(layout, dict):
+        raise LayoutError("layout must be an object")
+    pages = layout.get("pages")
+    if not isinstance(pages, list) or not pages:
+        raise LayoutError("pages must be a non-empty list")
+    if len(pages) > MAX_PAGES:
+        raise LayoutError(f"at most {MAX_PAGES} pages")
+
+    page_ids: list[str] = []
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict) or not isinstance(page.get("id"), str) or not _ID.match(page["id"]):
+            raise LayoutError(f"page {index + 1}: id must be 1..{MAX_ID_LEN} characters of a-z, 0-9, _")
+        if page["id"] in page_ids:
+            raise LayoutError(f"page '{page['id']}': duplicate id")
+        page_ids.append(page["id"])
+
+    widget_ids: set[str] = set()
+    any_nav = False
+    for page in pages:
+        pid = page["id"]
+        grid = page.get("grid") or {}
+        if not isinstance(grid, dict):
+            raise LayoutError(f"page '{pid}': grid must be an object")
+        cols = _int(grid.get("cols"), 4, 1, MAX_GRID, f"page '{pid}': grid cols")
+        rows = _int(grid.get("rows"), 3, 1, MAX_GRID, f"page '{pid}': grid rows")
+        any_nav |= page.get("nav", True) is not False
+        widgets = page.get("widgets") or []
+        if not isinstance(widgets, list):
+            raise LayoutError(f"page '{pid}': widgets must be a list")
+        if len(widgets) > MAX_WIDGETS_PER_PAGE:
+            raise LayoutError(f"page '{pid}': at most {MAX_WIDGETS_PER_PAGE} widgets")
+        for index, widget in enumerate(widgets):
+            if not isinstance(widget, dict) or not isinstance(widget.get("id"), str) or not _ID.match(widget["id"]):
+                raise LayoutError(f"page '{pid}', widget {index + 1}: id must be 1..{MAX_ID_LEN} characters of a-z, 0-9, _")
+            wid = widget["id"]
+            if wid in widget_ids:
+                raise LayoutError(f"widget '{wid}': duplicate id")
+            widget_ids.add(wid)
+            if widget.get("type") not in WIDGET_TYPES:
+                raise LayoutError(f"widget '{wid}': unknown type '{widget.get('type')}'")
+            col = _int(widget.get("col"), 0, 0, MAX_GRID - 1, f"widget '{wid}': col")
+            row = _int(widget.get("row"), 0, 0, MAX_GRID - 1, f"widget '{wid}': row")
+            col_span = _int(widget.get("col_span"), 1, 1, MAX_GRID, f"widget '{wid}': col_span")
+            row_span = _int(widget.get("row_span"), 1, 1, MAX_GRID, f"widget '{wid}': row_span")
+            if col + col_span > cols or row + row_span > rows:
+                raise LayoutError(f"widget '{wid}': outside the {cols}x{rows} grid")
+            action = widget.get("action")
+            if action is not None and action not in ACTIONS:
+                raise LayoutError(f"widget '{wid}': unknown action '{action}'")
+            if action == "page" and widget.get("target_page") not in page_ids:
+                raise LayoutError(f"widget '{wid}': target page '{widget.get('target_page')}' not found")
+    if not any_nav:
+        raise LayoutError("at least one page must be in the navigation")
+    home = layout.get("home")
+    if home is not None and home not in page_ids:
+        raise LayoutError(f"home page '{home}' not found")
+
+
+def device_layout(config: dict[str, Any]) -> dict[str, Any]:
+    """The layout for the device: @config without the client's own keys (e.g. ``entity_id``),
+    with ``version`` set to :func:`layout_version`."""
+    pages = []
+    for page in config.get("pages", []):
+        p = {k: page[k] for k in _PAGE_KEYS if k in page}
+        p["widgets"] = [{k: w[k] for k in _WIDGET_KEYS if k in w} for w in page.get("widgets") or []]
+        pages.append(p)
+    layout: dict[str, Any] = {"pages": pages}
+    if config.get("home"):
+        layout["home"] = config["home"]
+    layout["version"] = layout_version(layout)
+    return layout
+
+
+def layout_version(layout: dict[str, Any]) -> int:
+    """Version that changes with the content of @layout (CRC-32, ``version`` itself ignored)."""
+    content = {k: v for k, v in layout.items() if k != "version"}
+    return zlib.crc32(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()) & 0x7FFFFFFF
+
+
+def iter_widgets(layout: dict[str, Any]):
+    """All widgets of all pages."""
+    for page in layout.get("pages", []):
+        yield from page.get("widgets") or []
+
+
+def clip_state(text: str) -> str:
+    """Values longer than the device keeps (63 bytes UTF-8) are cut, with an ellipsis."""
+    raw = text.encode()
+    if len(raw) <= MAX_STATE_LEN:
+        return text
+    return raw[: MAX_STATE_LEN - 3].decode(errors="ignore") + "…"

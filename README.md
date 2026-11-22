@@ -26,6 +26,40 @@ MQTT integration through MQTT discovery.
 The integration brings its own logo (`custom_components/wb_smarthome/brand/`). Home Assistant shows it in versions
 that load brand images of custom integrations (tested with 2026.8; 2026.2 does not).
 
+## Displays (Tegulo)
+
+For devices with a display ([Tegulo](https://gitlab.whirlingbits.de/whirlingbits/tegulo-firmware), methods
+`Display.*`) the configuration page has a third page, **Display**:
+
+- **Choose entities:** a clock and one tile per entity, 12 per page (4 × 3). Lights, switches, covers and other
+  switchable entities toggle on a tap; scenes, scripts, buttons and automations start; sensors show their value.
+- **Edit the layout (YAML):** pages, grid, widget positions and actions, each widget with its `entity_id`:
+
+```yaml
+home: home
+pages:
+  - id: home
+    title: Office
+    grid: {cols: 4, rows: 3}
+    widgets:
+      - {id: clock, type: clock, col: 0, row: 0, col_span: 2, row_span: 2}
+      - {id: desk, type: tile, label: Desk, col: 2, row: 0, action: toggle, entity_id: light.desk}
+      - {id: temp, type: sensor, label: Temperature, col: 3, row: 0, entity_id: sensor.office_temperature}
+      - {id: focus, type: button, label: Focus, col: 2, row: 1, action: press, entity_id: scene.focus}
+      - {id: more, type: button, label: More, col: 3, row: 2, action: page, target_page: detail}
+  - id: detail
+    title: Detail
+    nav: false
+    widgets: []
+```
+
+The device gets the layout **without** the entities and keeps it across restarts; Home Assistant sends it again
+only when it changed. Changes of the entities are sent in batches; on every reconnect all values are sent again.
+A tap arrives as event of the device's `display_action` entity with the widget id; Home Assistant runs only the
+action configured for that widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`, `script.turn_on`,
+`button.press`, `input_button.press`, `automation.trigger`, otherwise `homeassistant.turn_on`). The rules of the
+layout are those of the firmware (`wb_smarthome.display`), so the page reports errors before the device sees them.
+
 ## Overview page
 
 The integration adds **WB Smarthome** to the sidebar (administrators only): all devices with connection state

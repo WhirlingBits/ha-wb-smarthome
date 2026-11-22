@@ -46,6 +46,7 @@
       "init": {
         "title": "Configure",
         "menu_options": {
+          "display": "Display",
           "device": "Device settings",
           "firmware": "Firmware updates",
           "connection": "Connection of Home Assistant"
@@ -84,6 +85,30 @@
           "firmware_url": "Address of the manifest (manifest.json)",
           "firmware_header": "HTTP header for the download (optional, e.g. PRIVATE-TOKEN: …)"
         }
+      },
+      "display": {
+        "title": "Display",
+        "description": "What the display shows. Home Assistant sends the layout and the values of the entities to the device and runs the action of a widget when it is tapped.",
+        "menu_options": {
+          "display_entities": "Choose entities",
+          "display_layout": "Edit the layout (YAML)"
+        }
+      },
+      "display_entities": {
+        "title": "Display: entities",
+        "description": "A clock and one tile per entity, 12 tiles per page (4 x 3). Lights, switches and covers toggle on a tap, scenes, scripts and buttons start. This replaces a layout edited as YAML.",
+        "data": {
+          "title": "Title of the first page",
+          "clock": "Show a clock",
+          "entities": "Entities"
+        }
+      },
+      "display_layout": {
+        "title": "Display: layout",
+        "description": "Pages with a grid (`grid` with `cols` and `rows`, up to 8 x 8) and widgets (`clock`, `tile`, `sensor`, `text`, `button`) with `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` with `target_page`) and `entity_id`. Empty: the display keeps its last layout and gets no values.",
+        "data": {
+          "layout": "Layout"
+        }
       }
     },
     "error": {
@@ -92,7 +117,8 @@
       "wrong_device": "The address belongs to a different device.",
       "invalid_settings": "The device rejected the settings.",
       "firmware_manifest": "The manifest cannot be read: {error}",
-      "firmware_model": "The manifest is for another model: {error}"
+      "firmware_model": "The manifest is for another model: {error}",
+      "invalid_layout": "The layout cannot be used: {error}"
     },
     "abort": {
       "not_loaded": "The device is not loaded.",

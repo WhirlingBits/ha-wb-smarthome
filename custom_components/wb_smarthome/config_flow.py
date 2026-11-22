@@ -11,7 +11,15 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFl
 from homeassistant.core import callback
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
+    ObjectSelector,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .lib.wb_smarthome import (
     API_VERSION,
@@ -28,7 +36,9 @@ from .lib.wb_smarthome import (
 )
 
 from . import device_store
-from .const import CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .const import CONF_DISPLAY, CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .display_sync import check_config, generate_layout, get_display_sync
+from .lib.wb_smarthome.display import LayoutError, iter_widgets
 from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
@@ -224,7 +234,82 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
         return getattr(entry, "runtime_data", None) if entry.state is ConfigEntryState.LOADED else None
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["device", "firmware", "connection"])
+        options = ["device", "firmware", "connection"]
+        if self._display_info() is not None:
+            options.insert(0, "display")
+        return self.async_show_menu(step_id="init", menu_options=options)
+
+    # ------------------------------------------------------------------
+    # Display (Tegulo): which entities it shows, see display_sync.py
+    # ------------------------------------------------------------------
+    def _display_info(self) -> dict[str, Any] | None:
+        sync = get_display_sync(self.hass, self.config_entry.entry_id) if self._device else None
+        return sync.info if sync else None
+
+    def _save_display(self, config: dict[str, Any] | None) -> ConfigFlowResult:
+        options = dict(self.config_entry.options)
+        if config:
+            options[CONF_DISPLAY] = config
+        else:
+            options.pop(CONF_DISPLAY, None)
+        return self.async_create_entry(data=options)
+
+    async def async_step_display(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="display", menu_options=["display_entities", "display_layout"])
+
+    async def async_step_display_entities(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Quick setup: a clock and one tile per entity, in pages of 4 x 3."""
+        current = self.config_entry.options.get(CONF_DISPLAY) or {}
+        errors: dict[str, str] = {}
+        placeholders = {"error": ""}
+        if user_input is not None:
+            entities = user_input.get("entities") or []
+            title = (user_input.get("title") or self.config_entry.title).strip()
+            try:
+                config = generate_layout(self.hass, entities, title, user_input.get("clock", True))
+                check_config(self.hass, config)
+            except LayoutError as err:
+                errors["base"] = "invalid_layout"
+                placeholders["error"] = str(err)
+            else:
+                return self._save_display(config)
+        pages = current.get("pages") or [{}]
+        bound = [w["entity_id"] for w in iter_widgets(current) if w.get("entity_id")]
+        has_clock = any(w.get("type") == "clock" for w in iter_widgets(current)) or not current
+        schema = vol.Schema(
+            {
+                vol.Optional("title", description={"suggested_value": pages[0].get("title") or self.config_entry.title}): str,
+                vol.Optional("clock", default=has_clock): BooleanSelector(),
+                vol.Optional("entities", description={"suggested_value": bound}): EntitySelector(
+                    EntitySelectorConfig(multiple=True)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="display_entities", data_schema=schema, errors=errors, description_placeholders=placeholders
+        )
+
+    async def async_step_display_layout(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Full layout as YAML: pages, grid, widget positions, actions and the entity of each widget."""
+        current = self.config_entry.options.get(CONF_DISPLAY)
+        errors: dict[str, str] = {}
+        placeholders = {"error": ""}
+        if user_input is not None:
+            config = user_input.get("layout")
+            if not config:
+                return self._save_display(None)
+            try:
+                check_config(self.hass, config)
+            except LayoutError as err:
+                errors["base"] = "invalid_layout"
+                placeholders["error"] = str(err)
+            else:
+                return self._save_display(config)
+        suggested = current or generate_layout(self.hass, [], self.config_entry.title, True)
+        schema = vol.Schema({vol.Optional("layout", description={"suggested_value": suggested}): ObjectSelector()})
+        return self.async_show_form(
+            step_id="display_layout", data_schema=schema, errors=errors, description_placeholders=placeholders
+        )
 
     # ------------------------------------------------------------------
     async def async_step_firmware(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

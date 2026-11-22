@@ -17,6 +17,7 @@ from aiohttp import web
 from .const import (
     API_VERSION,
     DEFAULT_PORT,
+    ERR_METHOD_NOT_FOUND,
     INFO_PATH,
     METHOD_COMMAND,
     METHOD_GET_ENTITIES,
@@ -40,6 +41,12 @@ from .const import (
     RPC_PATH,
     SLEEP_GRACE_FACTOR,
     SLEEP_GRACE_SECONDS,
+)
+from .display import (
+    METHOD_DISPLAY_GET_INFO,
+    METHOD_DISPLAY_GET_LAYOUT,
+    METHOD_DISPLAY_SET_LAYOUT,
+    METHOD_DISPLAY_SET_VALUES,
 )
 from .exceptions import CannotConnect, InvalidAuth, RpcError, UnsupportedApiVersion, WbSmarthomeError
 from .models import DeviceInfo, Entity
@@ -747,6 +754,31 @@ class WbSmarthomeDevice:
 
     async def reboot(self) -> None:
         await self.call(METHOD_SYS_REBOOT)
+
+    # ------------------------------------------------------------------
+    # Displays (Tegulo), see wb_smarthome.display
+    # ------------------------------------------------------------------
+    async def display_info(self) -> dict[str, Any] | None:
+        """Display.GetInfo: kind, size, limits and layout_version; None for devices without a display."""
+        try:
+            return await self.call(METHOD_DISPLAY_GET_INFO)
+        except RpcError as err:
+            if err.code == ERR_METHOD_NOT_FOUND:
+                return None
+            raise
+
+    async def get_display_layout(self) -> dict[str, Any]:
+        """Display.GetLayout: the layout the device shows."""
+        return (await self.call(METHOD_DISPLAY_GET_LAYOUT))["layout"]
+
+    async def set_display_layout(self, layout: dict[str, Any]) -> None:
+        """Display.SetLayout. Raises RpcError (ERR_INVALID_VALUE) with the reason when the device rejects it."""
+        await self.call(METHOD_DISPLAY_SET_LAYOUT, {"layout": layout})
+
+    async def set_display_values(self, values: list[dict[str, str]]) -> int:
+        """Display.SetValues: [{"widget": id, "state": text, "unit"?: text, "icon"?: text}].
+        Returns the number of values the device applied."""
+        return int((await self.call(METHOD_DISPLAY_SET_VALUES, {"values": values})).get("applied", 0))
 
     async def factory_reset(self) -> None:
         await self.call(METHOD_SYS_FACTORY_RESET)
