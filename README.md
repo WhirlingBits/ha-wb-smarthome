@@ -57,7 +57,7 @@ pages:
 ```
 
 On every connect Home Assistant reads the layout from the device and then only sends the values of its sources
-(in batches) and runs the action of a tapped widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`,
+(changes in batches, all of them every minute; the device greys out values not renewed for 3 minutes) and runs the action of a tapped widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`,
 `script.turn_on`, `button.press`, `input_button.press`, `automation.trigger`, otherwise `homeassistant.turn_on`).
 It writes the layout only when the page is saved, and keeps the `openhab` sources of the same widgets, so a
 display can show items of openHAB and entities of Home Assistant side by side. The layout is checked with the

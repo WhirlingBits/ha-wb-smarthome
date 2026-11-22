@@ -13,6 +13,7 @@ from the device.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import logging
 from typing import Any
 
@@ -20,7 +21,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
 from homeassistant.util import slugify
 
 from .const import CONF_DISPLAY
@@ -35,6 +40,7 @@ from .lib.wb_smarthome.display import (
     device_layout,
     iter_widgets,
     merge_sources,
+    refresh_interval,
     validate_layout,
     widget_source,
 )
@@ -204,6 +210,7 @@ class DisplaySync:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._unsub_states: CALLBACK_TYPE | None = None
         self._unsub_flush: CALLBACK_TYPE | None = None
+        self._unsub_refresh: CALLBACK_TYPE | None = None
         self._lock = asyncio.Lock()
 
     def _index(self) -> None:
@@ -237,6 +244,9 @@ class DisplaySync:
         if self._unsub_flush:
             self._unsub_flush()
             self._unsub_flush = None
+        if self._unsub_refresh:
+            self._unsub_refresh()
+            self._unsub_refresh = None
         self._pending.clear()
 
     @callback
@@ -268,6 +278,16 @@ class DisplaySync:
             await self.device.set_display_values(values)
         if self._by_entity:
             self._unsub_states = async_track_state_change_event(self.hass, list(self._by_entity), self._state_changed)
+            # All values regularly, so the device can grey out what is not renewed (value_max_age_s)
+            self._unsub_refresh = async_track_time_interval(
+                self.hass, self._refresh_all, timedelta(seconds=refresh_interval(self.info))
+            )
+
+    @callback
+    def _refresh_all(self, _now: object) -> None:
+        values = [self._value(wid) for ids in self._by_entity.values() for wid in ids]
+        if values and self.device.connected:
+            self.entry.async_create_background_task(self.hass, self._send(values), "wb_smarthome display refresh")
 
     async def _migrate_options(self) -> None:
         """Earlier versions kept the layout in the options: write it to the device once, then drop it."""

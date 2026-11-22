@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import timedelta
 
 import pytest
 from homeassistant.const import CONF_HOST, CONF_PORT
@@ -246,3 +247,24 @@ async def test_generate_layout(hass: HomeAssistant) -> None:
     ids = [w["id"] for page in layout["pages"] for w in page["widgets"]]
     assert len(ids) == len(set(ids)) and all(len(i) <= 23 for i in ids)
     assert generate_layout(hass, [], "Empty", clock=False)["pages"][0]["widgets"] == []
+
+
+async def test_values_are_sent_regularly(hass: HomeAssistant, display_sim) -> None:
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    entry = await setup_display(hass, display_sim)
+    await wait_for(lambda: calls(display_sim, "Display.SetValues"))
+    count = len(calls(display_sim, "Display.SetValues"))
+
+    # nothing changed, a minute later: all values again (the device greys out what is not renewed)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    await wait_for(lambda: len(calls(display_sim, "Display.SetValues")) == count + 1)
+    sent = {v["widget"] for v in calls(display_sim, "Display.SetValues")[-1]["values"]}
+    assert sent == {"desk", "temp", "lamp"}
+
+    # stops with the entry
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=200))
+    await hass.async_block_till_done()
+    assert len(calls(display_sim, "Display.SetValues")) == count + 1

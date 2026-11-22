@@ -36,6 +36,19 @@ MAX_SOURCES = 2
 MAX_SYSTEM_LEN = 15
 MAX_SOURCE_LEN = 63
 
+#: The device greys out values not renewed for this time (default of the firmware,
+#: Display.GetInfo "value_max_age_s"); clients send all values regularly.
+VALUE_MAX_AGE_S = 180
+#: How often clients send all values: every minute, at most a third of the age
+REFRESH_SECONDS = 60
+
+
+def refresh_interval(info: dict[str, Any] | None) -> int:
+    """Seconds between two full value updates for a device with @info (Display.GetInfo)."""
+    age = int((info or {}).get("value_max_age_s") or VALUE_MAX_AGE_S)
+    return max(5, min(REFRESH_SECONDS, age // 3))
+
+
 #: Source keys of the integrations
 SOURCE_HOMEASSISTANT = "homeassistant"
 SOURCE_OPENHAB = "openhab"
