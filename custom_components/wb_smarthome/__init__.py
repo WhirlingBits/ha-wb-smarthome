@@ -19,7 +19,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
 from .const import (
-    CONF_DISPLAY,
     CONF_FIRMWARE_HEADER,
     CONF_FIRMWARE_URL,
     CONF_HUB_TOKEN,
@@ -141,9 +140,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: WbSmarthomeConfigEntry) 
     async def _options_updated(hass: HomeAssistant, updated: WbSmarthomeConfigEntry) -> None:
         if (updated.options.get(CONF_FIRMWARE_URL), updated.options.get(CONF_FIRMWARE_HEADER)) != firmware_options:
             hass.config_entries.async_schedule_reload(updated.entry_id)
-            return
-        if updated.options.get(CONF_DISPLAY) != display.config:
-            await display.async_set_config(updated.options.get(CONF_DISPLAY))
 
     @callback
     def _device_changed() -> None:

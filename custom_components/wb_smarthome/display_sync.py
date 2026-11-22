@@ -1,12 +1,13 @@
 """Displays (Tegulo): layout, values and taps between Home Assistant and the device.
 
-The configuration (options key ``display``) is a layout of pages and widgets as
-the device knows it, plus an ``entity_id`` per widget. The device only gets the
-layout without the entities (wb_smarthome.display.device_layout); Home Assistant
-keeps the mapping, sends the states of the bound entities as widget values and
-runs the configured action when a widget is tapped (event entity
-``display_action``, value = widget id). Nothing else can be triggered from the
-device.
+The device stores the layout, including the data source of every widget per
+smart home system (``"source": {"homeassistant": "light.desk", ...}``). Home
+Assistant reads it on every connect (Display.GetLayout) and then only sends the
+values of its own sources and runs the configured action when a widget is
+tapped (event entity ``display_action``, value = widget id). The layout is
+written only when it is edited on the configuration page, keeping the sources
+of other systems (openHAB) on the same display. Nothing else can be triggered
+from the device.
 """
 
 from __future__ import annotations
@@ -23,16 +24,19 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.util import slugify
 
 from .const import CONF_DISPLAY
-from .lib.wb_smarthome import WbSmarthomeDevice, WbSmarthomeError
+from .lib.wb_smarthome import RpcError, WbSmarthomeDevice, WbSmarthomeError
 from .lib.wb_smarthome.display import (
     DISPLAY_ACTION_ENTITY,
     MAX_ID_LEN,
     MAX_PAGES,
+    SOURCE_HOMEASSISTANT,
     LayoutError,
     clip_state,
     device_layout,
     iter_widgets,
+    merge_sources,
     validate_layout,
+    widget_source,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,7 +110,7 @@ def _widget_for(hass: HomeAssistant, entity_id: str, widget_id: str) -> dict[str
     domain = entity_id.split(".", 1)[0]
     state = hass.states.get(entity_id)
     label = (state.name if state else entity_id.split(".", 1)[1])[:LABEL_LEN]
-    widget: dict[str, Any] = {"id": widget_id, "label": label, "entity_id": entity_id}
+    widget: dict[str, Any] = {"id": widget_id, "label": label, "source": {SOURCE_HOMEASSISTANT: entity_id}}
     if domain in PRESS_SERVICES:
         widget.update(type="button", action="press")
     elif domain in SENSOR_DOMAINS:
@@ -158,15 +162,26 @@ def generate_layout(hass: HomeAssistant, entity_ids: list[str], title: str, cloc
     return {"home": "home", "pages": pages}
 
 
-def check_config(hass: HomeAssistant, config: Any) -> None:
+def normalize_layout(config: Any) -> Any:
+    """``entity_id`` of a widget (short form on the configuration page and of earlier
+    versions) becomes its Home Assistant source."""
+    for widget in iter_widgets(config if isinstance(config, dict) else {}):
+        if isinstance(widget, dict) and "entity_id" in widget:
+            entity_id = widget.pop("entity_id")
+            source = widget.get("source") if isinstance(widget.get("source"), dict) else {}
+            widget["source"] = {**source, SOURCE_HOMEASSISTANT: entity_id}
+    return config
+
+
+def check_config(hass: HomeAssistant, config: Any, info: dict[str, Any] | None = None) -> None:
     """Rules of the device plus the entities: raises LayoutError with a message for the user."""
-    validate_layout(config)
+    validate_layout(config, info)
     for widget in iter_widgets(config):
-        entity_id = widget.get("entity_id")
+        entity_id = widget_source(widget, SOURCE_HOMEASSISTANT)
         if entity_id is None:
             continue
-        if not isinstance(entity_id, str) or "." not in entity_id:
-            raise LayoutError(f"widget '{widget['id']}': entity_id must be an entity id like light.desk")
+        if "." not in entity_id:
+            raise LayoutError(f"widget '{widget['id']}': {entity_id} is not an entity id like light.desk")
         if widget.get("action") == "toggle" and entity_id.split(".", 1)[0] in PRESS_SERVICES:
             raise LayoutError(f"widget '{widget['id']}': {entity_id} cannot be toggled, use action press")
 
@@ -175,14 +190,14 @@ def check_config(hass: HomeAssistant, config: Any) -> None:
 # Synchronisation
 # ---------------------------------------------------------------------------
 class DisplaySync:
-    """Keeps one display device in step with its configuration and the bound entities."""
+    """Keeps one display device in step with the entities of its layout."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, device: WbSmarthomeDevice) -> None:
         self.hass = hass
         self.entry = entry
         self.device = device
         self.info: dict[str, Any] | None = None  # Display.GetInfo; None: no display (or not reached yet)
-        self._config: dict[str, Any] | None = entry.options.get(CONF_DISPLAY)
+        self.layout: dict[str, Any] | None = None  # as stored on the device (Display.GetLayout)
         self._widgets: dict[str, dict[str, Any]] = {}
         self._by_entity: dict[str, list[str]] = {}
         self._pending: set[str] = set()
@@ -190,18 +205,14 @@ class DisplaySync:
         self._unsub_states: CALLBACK_TYPE | None = None
         self._unsub_flush: CALLBACK_TYPE | None = None
         self._lock = asyncio.Lock()
-        self._index()
-
-    @property
-    def config(self) -> dict[str, Any] | None:
-        return self._config
 
     def _index(self) -> None:
-        self._widgets = {w["id"]: w for w in iter_widgets(self._config or {})}
+        self._widgets = {w["id"]: w for w in iter_widgets(self.layout or {})}
         self._by_entity = {}
         for widget in self._widgets.values():
-            if widget.get("entity_id") and widget.get("type") not in ("clock", "button"):
-                self._by_entity.setdefault(widget["entity_id"], []).append(widget["id"])
+            entity_id = widget_source(widget, SOURCE_HOMEASSISTANT)
+            if entity_id and widget.get("type") not in ("clock", "button"):
+                self._by_entity.setdefault(entity_id, []).append(widget["id"])
 
     @callback
     def start(self) -> None:
@@ -231,42 +242,66 @@ class DisplaySync:
     @callback
     def _availability_changed(self, *_args: object) -> None:
         if self.device.connected:
-            # (Re)connected or woken up: the device may have restarted with another layout
+            # (Re)connected or woken up: read what the device shows, send the values
             self.entry.async_create_background_task(self.hass, self.async_sync(), "wb_smarthome display sync")
 
-    async def async_set_config(self, config: dict[str, Any] | None) -> None:
-        """New configuration from the options flow."""
-        self._config = config
-        self._index()
-        await self.async_sync()
-
     async def async_sync(self) -> None:
-        """Layout if the device has another version, then all values, then follow the entities."""
+        """Read the layout from the device, send the values of its Home Assistant sources, follow them."""
         async with self._lock:
             try:
                 self.info = await self.device.display_info()
-                if self.info is None or not self._config:
+                if self.info is None:
                     self._stop_tracking()
                     return
-                layout = device_layout(self._config)
-                if self.info.get("layout_version") != layout["version"]:
-                    _LOGGER.debug("%s: sending layout version %s", self.device.host, layout["version"])
-                    await self.device.set_display_layout(layout)
-                    self.info["layout_version"] = layout["version"]
-                self._stop_tracking()
-                values = [self._value(wid) for ids in self._by_entity.values() for wid in ids]
-                if values:
-                    await self.device.set_display_values(values)
+                self.layout = await self.device.get_display_layout() or None
+                await self._migrate_options()
+                await self._follow()
             except WbSmarthomeError as err:
                 _LOGGER.warning("%s: display not updated: %s", self.device.host, err)
-                return
-            if self._by_entity:
-                self._unsub_states = async_track_state_change_event(
-                    self.hass, list(self._by_entity), self._state_changed
-                )
+
+    async def _follow(self) -> None:
+        """Values of all Home Assistant sources of the layout, then follow their changes."""
+        self._index()
+        self._stop_tracking()
+        values = [self._value(wid) for ids in self._by_entity.values() for wid in ids]
+        if values:
+            await self.device.set_display_values(values)
+        if self._by_entity:
+            self._unsub_states = async_track_state_change_event(self.hass, list(self._by_entity), self._state_changed)
+
+    async def _migrate_options(self) -> None:
+        """Earlier versions kept the layout in the options: write it to the device once, then drop it."""
+        old = self.entry.options.get(CONF_DISPLAY)
+        if not old:
+            return
+        try:
+            await self._write(normalize_layout(dict(old)))
+        except (LayoutError, RpcError) as err:
+            _LOGGER.warning("%s: stored display layout not taken over: %s", self.device.host, err)
+        options = {k: v for k, v in self.entry.options.items() if k != CONF_DISPLAY}
+        self.hass.config_entries.async_update_entry(self.entry, options=options)
+
+    async def _write(self, layout: dict[str, Any]) -> None:
+        merged = merge_sources(layout, self.layout, SOURCE_HOMEASSISTANT)
+        validate_layout(merged, self.info)
+        stored = device_layout(merged)
+        await self.device.set_display_layout(stored)
+        self.layout = stored
+
+    async def async_write_layout(self, layout: dict[str, Any]) -> None:
+        """Configuration page: store an edited layout on the device (with the sources of other
+        systems kept). Raises LayoutError, RpcError (rejected) or WbSmarthomeError (not reachable).
+        The device announces new entities (page options) afterwards and the entry reloads."""
+        async with self._lock:
+            if self.info is None:
+                self.info = await self.device.display_info()
+            if self.layout is None:
+                self.layout = await self.device.get_display_layout() or None
+            await self._write(layout)
+            await self._follow()
 
     def _value(self, widget_id: str) -> dict[str, str]:
-        entity_id = self._widgets[widget_id]["entity_id"]
+        entity_id = widget_source(self._widgets[widget_id], SOURCE_HOMEASSISTANT) or ""
         return {"widget": widget_id, **format_value(self.hass, self.hass.states.get(entity_id))}
 
     @callback
@@ -297,7 +332,7 @@ class DisplaySync:
         if entity_id != DISPLAY_ACTION_ENTITY or value is None:
             return
         widget = self._widgets.get(value)
-        target = widget.get("entity_id") if widget else None
+        target = widget_source(widget, SOURCE_HOMEASSISTANT) if widget else None
         if widget is None or target is None or widget.get("action") != event:
             _LOGGER.debug("%s: ignoring %s on widget %s", self.device.host, event, value)
             return

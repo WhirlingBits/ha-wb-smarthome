@@ -96,7 +96,7 @@
       },
       "display_entities": {
         "title": "Display: entities",
-        "description": "A clock and one tile per entity, 12 tiles per page (4 x 3). Lights, switches and covers toggle on a tap, scenes, scripts and buttons start. This replaces a layout edited as YAML.",
+        "description": "A clock and one tile per entity, 12 tiles per page (4 x 3). Lights, switches and covers toggle on a tap, scenes, scripts and buttons start. The layout is stored on the device and replaces the one it has.",
         "data": {
           "title": "Title of the first page",
           "clock": "Show a clock",
@@ -105,7 +105,7 @@
       },
       "display_layout": {
         "title": "Display: layout",
-        "description": "Pages with a grid (`grid` with `cols` and `rows`, up to 8 x 8) and widgets (`clock`, `tile`, `sensor`, `text`, `button`) with `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` with `target_page`) and `entity_id`. Empty: the display keeps its last layout and gets no values.",
+        "description": "The layout as stored on the device: pages with a grid (`grid` with `cols` and `rows`, up to 8 x 8) and widgets (`clock`, `tile`, `sensor`, `text`, `button`) with `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` with `target_page`) and `source` with `homeassistant: <entity id>` (short: `entity_id`). Sources of other systems (openHAB) on the same display are kept.",
         "data": {
           "layout": "Layout"
         }

@@ -96,7 +96,7 @@
       },
       "display_entities": {
         "title": "Display: Entitäten",
-        "description": "Eine Uhr und eine Kachel pro Entität, 12 Kacheln pro Seite (4 × 3). Lichter, Schalter und Rollläden schalten beim Antippen um, Szenen, Skripte und Buttons werden gestartet. Ein als YAML bearbeitetes Layout wird dabei ersetzt.",
+        "description": "Eine Uhr und eine Kachel pro Entität, 12 Kacheln pro Seite (4 × 3). Lichter, Schalter und Rollläden schalten beim Antippen um, Szenen, Skripte und Buttons werden gestartet. Das Layout wird auf dem Gerät gespeichert und ersetzt das bisherige.",
         "data": {
           "title": "Titel der ersten Seite",
           "clock": "Uhr anzeigen",
@@ -105,7 +105,7 @@
       },
       "display_layout": {
         "title": "Display: Layout",
-        "description": "Seiten mit einem Raster (`grid` mit `cols` und `rows`, bis 8 × 8) und Widgets (`clock`, `tile`, `sensor`, `text`, `button`) mit `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` mit `target_page`) und `entity_id`. Leer: Das Display behält sein letztes Layout und bekommt keine Werte.",
+        "description": "Das Layout, wie es auf dem Gerät gespeichert ist: Seiten mit einem Raster (`grid` mit `cols` und `rows`, bis 8 × 8) und Widgets (`clock`, `tile`, `sensor`, `text`, `button`) mit `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` mit `target_page`) und `source` mit `homeassistant: <Entitäts-ID>` (kurz: `entity_id`). Quellen anderer Systeme (openHAB) auf demselben Display bleiben erhalten.",
         "data": {
           "layout": "Layout"
         }

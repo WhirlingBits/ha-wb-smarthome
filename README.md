@@ -29,11 +29,13 @@ that load brand images of custom integrations (tested with 2026.8; 2026.2 does n
 ## Displays (Tegulo)
 
 For devices with a display ([Tegulo](https://gitlab.whirlingbits.de/whirlingbits/tegulo-firmware), methods
-`Display.*`) the configuration page has a third page, **Display**:
+`Display.*`) the configuration page has a page **Display**. The layout is **stored on the device**, with the data
+source of each widget; Home Assistant keeps no copy:
 
 - **Choose entities:** a clock and one tile per entity, 12 per page (4 × 3). Lights, switches, covers and other
   switchable entities toggle on a tap; scenes, scripts, buttons and automations start; sensors show their value.
-- **Edit the layout (YAML):** pages, grid, widget positions and actions, each widget with its `entity_id`:
+- **Edit the layout (YAML):** shows what the device stores: pages, grid, positions, actions and the `source` of
+  each widget (`homeassistant: <entity id>`, short `entity_id`):
 
 ```yaml
 home: home
@@ -43,7 +45,8 @@ pages:
     grid: {cols: 4, rows: 3}
     widgets:
       - {id: clock, type: clock, col: 0, row: 0, col_span: 2, row_span: 2}
-      - {id: desk, type: tile, label: Desk, col: 2, row: 0, action: toggle, entity_id: light.desk}
+      - {id: desk, type: tile, label: Desk, col: 2, row: 0, action: toggle,
+         source: {homeassistant: light.desk, openhab: Desk_Light}}
       - {id: temp, type: sensor, label: Temperature, col: 3, row: 0, entity_id: sensor.office_temperature}
       - {id: focus, type: button, label: Focus, col: 2, row: 1, action: press, entity_id: scene.focus}
       - {id: more, type: button, label: More, col: 3, row: 2, action: page, target_page: detail}
@@ -53,12 +56,13 @@ pages:
     widgets: []
 ```
 
-The device gets the layout **without** the entities and keeps it across restarts; Home Assistant sends it again
-only when it changed. Changes of the entities are sent in batches; on every reconnect all values are sent again.
-A tap arrives as event of the device's `display_action` entity with the widget id; Home Assistant runs only the
-action configured for that widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`, `script.turn_on`,
-`button.press`, `input_button.press`, `automation.trigger`, otherwise `homeassistant.turn_on`). The rules of the
-layout are those of the firmware (`wb_smarthome.display`), so the page reports errors before the device sees them.
+On every connect Home Assistant reads the layout from the device and then only sends the values of its sources
+(in batches) and runs the action of a tapped widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`,
+`script.turn_on`, `button.press`, `input_button.press`, `automation.trigger`, otherwise `homeassistant.turn_on`).
+It writes the layout only when the page is saved, and keeps the `openhab` sources of the same widgets, so a
+display can show items of openHAB and entities of Home Assistant side by side. The layout is checked with the
+rules and limits of the device (`wb_smarthome.display`). A layout that an earlier version kept in the options is
+moved to the device once.
 
 ## Overview page
 

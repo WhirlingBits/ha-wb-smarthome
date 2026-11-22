@@ -36,9 +36,9 @@ from .lib.wb_smarthome import (
 )
 
 from . import device_store
-from .const import CONF_DISPLAY, CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
-from .display_sync import check_config, generate_layout, get_display_sync
-from .lib.wb_smarthome.display import LayoutError, iter_widgets
+from .const import CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .display_sync import DisplaySync, check_config, generate_layout, get_display_sync, normalize_layout
+from .lib.wb_smarthome.display import SOURCE_HOMEASSISTANT, LayoutError, iter_widgets, widget_source
 from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
@@ -240,41 +240,57 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=options)
 
     # ------------------------------------------------------------------
-    # Display (Tegulo): which entities it shows, see display_sync.py
+    # Display (Tegulo): the layout is stored on the device, see display_sync.py
     # ------------------------------------------------------------------
+    def _display_sync(self) -> DisplaySync | None:
+        return get_display_sync(self.hass, self.config_entry.entry_id) if self._device else None
+
     def _display_info(self) -> dict[str, Any] | None:
-        sync = get_display_sync(self.hass, self.config_entry.entry_id) if self._device else None
+        sync = self._display_sync()
         return sync.info if sync else None
 
-    def _save_display(self, config: dict[str, Any] | None) -> ConfigFlowResult:
-        options = dict(self.config_entry.options)
-        if config:
-            options[CONF_DISPLAY] = config
-        else:
-            options.pop(CONF_DISPLAY, None)
-        return self.async_create_entry(data=options)
+    async def _write_display(self, layout: Any, errors: dict[str, str], placeholders: dict[str, str]) -> bool:
+        """Store @layout on the device; False with errors filled in when that failed."""
+        sync = self._display_sync()
+        if sync is None:
+            errors["base"] = "cannot_connect"
+            return False
+        try:
+            normalize_layout(layout)
+            check_config(self.hass, layout, sync.info)
+            await sync.async_write_layout(layout)
+        except LayoutError as err:
+            errors["base"] = "invalid_layout"
+            placeholders["error"] = str(err)
+        except RpcError as err:
+            errors["base"] = "invalid_layout"
+            placeholders["error"] = err.message
+        except WbSmarthomeError:
+            errors["base"] = "cannot_connect"
+        return not errors
 
     async def async_step_display(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(step_id="display", menu_options=["display_entities", "display_layout"])
 
     async def async_step_display_entities(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Quick setup: a clock and one tile per entity, in pages of 4 x 3."""
-        current = self.config_entry.options.get(CONF_DISPLAY) or {}
+        sync = self._display_sync()
+        current = (sync.layout if sync else None) or {}
         errors: dict[str, str] = {}
         placeholders = {"error": ""}
         if user_input is not None:
             entities = user_input.get("entities") or []
             title = (user_input.get("title") or self.config_entry.title).strip()
             try:
-                config = generate_layout(self.hass, entities, title, user_input.get("clock", True))
-                check_config(self.hass, config)
+                layout = generate_layout(self.hass, entities, title, user_input.get("clock", True))
             except LayoutError as err:
                 errors["base"] = "invalid_layout"
                 placeholders["error"] = str(err)
             else:
-                return self._save_display(config)
+                if await self._write_display(layout, errors, placeholders):
+                    return self.async_create_entry(data=dict(self.config_entry.options))
         pages = current.get("pages") or [{}]
-        bound = [w["entity_id"] for w in iter_widgets(current) if w.get("entity_id")]
+        bound = [e for w in iter_widgets(current) if (e := widget_source(w, SOURCE_HOMEASSISTANT))]
         has_clock = any(w.get("type") == "clock" for w in iter_widgets(current)) or not current
         schema = vol.Schema(
             {
@@ -290,22 +306,19 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
         )
 
     async def async_step_display_layout(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Full layout as YAML: pages, grid, widget positions, actions and the entity of each widget."""
-        current = self.config_entry.options.get(CONF_DISPLAY)
+        """The layout stored on the device as YAML: pages, grid, positions, actions and the sources."""
+        sync = self._display_sync()
         errors: dict[str, str] = {}
         placeholders = {"error": ""}
         if user_input is not None:
-            config = user_input.get("layout")
-            if not config:
-                return self._save_display(None)
-            try:
-                check_config(self.hass, config)
-            except LayoutError as err:
-                errors["base"] = "invalid_layout"
-                placeholders["error"] = str(err)
-            else:
-                return self._save_display(config)
+            layout = user_input.get("layout")
+            if not layout:
+                return self.async_create_entry(data=dict(self.config_entry.options))  # nothing changed
+            if await self._write_display(layout, errors, placeholders):
+                return self.async_create_entry(data=dict(self.config_entry.options))
+        current = sync.layout if sync else None
         suggested = current or generate_layout(self.hass, [], self.config_entry.title, True)
+        suggested = {k: v for k, v in suggested.items() if k != "version"}
         schema = vol.Schema({vol.Optional("layout", description={"suggested_value": suggested}): ObjectSelector()})
         return self.async_show_form(
             step_id="display_layout", data_schema=schema, errors=errors, description_placeholders=placeholders

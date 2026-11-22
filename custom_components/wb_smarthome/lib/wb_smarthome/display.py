@@ -1,11 +1,15 @@
 """Display devices (Tegulo): layout format, validation and the Display.* methods.
 
-The device shows a layout of pages with widgets on a grid; the client keeps
-the widget values up to date and handles taps (event entity
-``display_action``, value = widget id). Specification: docs/display-api.md of
-the tegulo-firmware repository. The limits and rules here are the same as in
-the firmware (ui/core/tg_model.c), so a layout that passes
-:func:`validate_layout` is accepted by the device.
+The device shows a layout of pages with widgets on a grid and **stores** it,
+including the data source of every widget per smart home system
+(``"source": {"homeassistant": "light.desk", "openhab": "Desk_Light"}``).
+Clients read the layout from the device (Display.GetLayout), send the values
+of their own sources and handle taps (event entity ``display_action``, value =
+widget id); they write the layout only when it is edited, keeping the sources
+of the other systems (:func:`merge_sources`). Specification: docs/display-api.md
+of the tegulo-firmware repository. The rules here are the same as in the
+firmware (ui/core/tg_model.c), so a layout that passes :func:`validate_layout`
+is accepted by the device.
 """
 
 from __future__ import annotations
@@ -28,6 +32,13 @@ MAX_WIDGETS_PER_PAGE = 24
 MAX_GRID = 8
 MAX_ID_LEN = 23
 MAX_STATE_LEN = 63
+MAX_SOURCES = 2
+MAX_SYSTEM_LEN = 15
+MAX_SOURCE_LEN = 63
+
+#: Source keys of the integrations
+SOURCE_HOMEASSISTANT = "homeassistant"
+SOURCE_OPENHAB = "openhab"
 
 WIDGET_TYPES = ("clock", "tile", "sensor", "text", "button")
 ACTIONS = ("toggle", "press", "page")
@@ -36,9 +47,10 @@ CLIENT_ACTIONS = ("toggle", "press")
 
 _ID = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_ID_LEN)
 
-#: Keys of a widget that the device knows; everything else (e.g. ``entity_id``
-#: of the client's own configuration) is removed by :func:`device_layout`.
-_WIDGET_KEYS = ("id", "type", "label", "col", "row", "col_span", "row_span", "action", "target_page", "text")
+#: Keys of a widget that the device knows; everything else is removed by :func:`device_layout`.
+_WIDGET_KEYS = ("id", "type", "label", "col", "row", "col_span", "row_span", "action", "target_page", "text",
+                "source")
+_SYSTEM = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_SYSTEM_LEN)
 _PAGE_KEYS = ("id", "title", "nav", "grid")
 
 
@@ -54,15 +66,22 @@ def _int(value: Any, default: int, low: int, high: int, what: str) -> int:
     return value
 
 
-def validate_layout(layout: Any) -> None:
-    """Raise :class:`LayoutError` when the device would reject @layout."""
+def validate_layout(layout: Any, info: dict[str, Any] | None = None) -> None:
+    """Raise :class:`LayoutError` when the device would reject @layout.
+
+    @info: Display.GetInfo of the device; its limits (``max_pages``,
+    ``max_widgets_per_page``) apply instead of the defaults, e.g. for boards
+    without PSRAM.
+    """
+    max_pages = int((info or {}).get("max_pages") or MAX_PAGES)
+    max_widgets = int((info or {}).get("max_widgets_per_page") or MAX_WIDGETS_PER_PAGE)
     if not isinstance(layout, dict):
         raise LayoutError("layout must be an object")
     pages = layout.get("pages")
     if not isinstance(pages, list) or not pages:
         raise LayoutError("pages must be a non-empty list")
-    if len(pages) > MAX_PAGES:
-        raise LayoutError(f"at most {MAX_PAGES} pages")
+    if len(pages) > max_pages:
+        raise LayoutError(f"at most {max_pages} pages")
 
     page_ids: list[str] = []
     for index, page in enumerate(pages):
@@ -85,8 +104,8 @@ def validate_layout(layout: Any) -> None:
         widgets = page.get("widgets") or []
         if not isinstance(widgets, list):
             raise LayoutError(f"page '{pid}': widgets must be a list")
-        if len(widgets) > MAX_WIDGETS_PER_PAGE:
-            raise LayoutError(f"page '{pid}': at most {MAX_WIDGETS_PER_PAGE} widgets")
+        if len(widgets) > max_widgets:
+            raise LayoutError(f"page '{pid}': at most {max_widgets} widgets")
         for index, widget in enumerate(widgets):
             if not isinstance(widget, dict) or not isinstance(widget.get("id"), str) or not _ID.match(widget["id"]):
                 raise LayoutError(f"page '{pid}', widget {index + 1}: id must be 1..{MAX_ID_LEN} characters of a-z, 0-9, _")
@@ -107,6 +126,18 @@ def validate_layout(layout: Any) -> None:
                 raise LayoutError(f"widget '{wid}': unknown action '{action}'")
             if action == "page" and widget.get("target_page") not in page_ids:
                 raise LayoutError(f"widget '{wid}': target page '{widget.get('target_page')}' not found")
+            source = widget.get("source")
+            if source is not None:
+                if not isinstance(source, dict):
+                    raise LayoutError(f"widget '{wid}': source must be an object (system: id)")
+                if len(source) > MAX_SOURCES:
+                    raise LayoutError(f"widget '{wid}': at most {MAX_SOURCES} sources")
+                for system, ref in source.items():
+                    if not _SYSTEM.match(system):
+                        raise LayoutError(f"widget '{wid}': invalid source system '{system}'")
+                    if not isinstance(ref, str) or not 1 <= len(ref.encode()) <= MAX_SOURCE_LEN:
+                        raise LayoutError(f"widget '{wid}': source of {system} must be text of "
+                                          f"1..{MAX_SOURCE_LEN} characters")
     if not any_nav:
         raise LayoutError("at least one page must be in the navigation")
     home = layout.get("home")
@@ -115,8 +146,7 @@ def validate_layout(layout: Any) -> None:
 
 
 def device_layout(config: dict[str, Any]) -> dict[str, Any]:
-    """The layout for the device: @config without the client's own keys (e.g. ``entity_id``),
-    with ``version`` set to :func:`layout_version`."""
+    """The layout for the device: only the keys it stores, ``version`` set to :func:`layout_version`."""
     pages = []
     for page in config.get("pages", []):
         p = {k: page[k] for k in _PAGE_KEYS if k in page}
@@ -133,6 +163,27 @@ def layout_version(layout: dict[str, Any]) -> int:
     """Version that changes with the content of @layout (CRC-32, ``version`` itself ignored)."""
     content = {k: v for k, v in layout.items() if k != "version"}
     return zlib.crc32(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()) & 0x7FFFFFFF
+
+
+def widget_source(widget: dict[str, Any], system: str) -> str | None:
+    """The source (entity id, item name, ...) of @widget for @system, or None."""
+    source = widget.get("source")
+    return source.get(system) if isinstance(source, dict) else None
+
+
+def merge_sources(layout: dict[str, Any], current: dict[str, Any] | None, system: str) -> dict[str, Any]:
+    """@layout (edited for @system) with the sources of the **other** systems taken from
+    the layout the device has now (@current), for widgets with the same id. So Home
+    Assistant and openHAB can share a display without removing each other's sources."""
+    old = {w.get("id"): w for w in iter_widgets(current or {})}
+    for widget in iter_widgets(layout):
+        previous = old.get(widget.get("id"))
+        others = {k: v for k, v in (previous or {}).get("source", {}).items() if k != system}
+        if not others:
+            continue
+        mine = {k: v for k, v in (widget.get("source") or {}).items() if k == system}
+        widget["source"] = {**others, **mine}
+    return layout
 
 
 def iter_widgets(layout: dict[str, Any]):
