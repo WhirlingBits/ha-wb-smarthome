@@ -57,6 +57,8 @@ StateCallback = Callable[[str, str | None, str], None]
 """(entity_id, channel, value)"""
 EventCallback = Callable[[str, str, str | None], None]
 """(entity_id, event, value)"""
+NotificationCallback = Callable[[str, dict[str, Any]], None]
+"""(method, params) of a notification of the application, e.g. Display.Request"""
 AvailabilityCallback = Callable[[bool], None]
 """(available) - also called when a sleeping device connects or goes to sleep"""
 DeviceCallback = Callable[[], None]
@@ -149,6 +151,7 @@ class WbSmarthomeDevice:
 
         self._state_cbs: list[StateCallback] = []
         self._event_cbs: list[EventCallback] = []
+        self._notification_cbs: list[NotificationCallback] = []
         self._availability_cbs: list[AvailabilityCallback] = []
         self._device_cbs: list[DeviceCallback] = []
         self._update_cbs: list[UpdateCallback] = []
@@ -210,6 +213,11 @@ class WbSmarthomeDevice:
 
     def subscribe_event(self, cb: EventCallback) -> Callable[[], None]:
         return self._subscribe(self._event_cbs, cb)
+
+    def subscribe_notification(self, cb: NotificationCallback) -> Callable[[], None]:
+        """Notifications of the application (methods with a prefix of their own such as
+        ``Display.Request``), not those of the protocol (Notify*)."""
+        return self._subscribe(self._notification_cbs, cb)
 
     def subscribe_availability(self, cb: AvailabilityCallback) -> Callable[[], None]:
         """Called with :attr:`available` whenever the connection or the availability changes."""
@@ -620,6 +628,9 @@ class WbSmarthomeDevice:
                 self._resync_task = asyncio.get_running_loop().create_task(self._resync())
         elif method == NOTIFY_WAKE and isinstance(params, dict):
             self._handle_wake(params)
+        elif (isinstance(method, str) and "." in method and not method.startswith("Notify")
+              and isinstance(params, dict)):
+            self._fire(self._notification_cbs, method, params)
         elif method == NOTIFY_UPDATE and isinstance(params, dict) and isinstance(params.get("state"), str):
             progress = params.get("progress")
             update: dict[str, Any] = {

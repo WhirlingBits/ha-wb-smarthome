@@ -96,7 +96,7 @@
       },
       "display_entities": {
         "title": "Display: entities",
-        "description": "A clock and one tile per entity, 12 tiles per page (4 x 3). Lights, switches and covers toggle on a tap, scenes, scripts and buttons start. The layout is stored on the device and replaces the one it has.",
+        "description": "A clock and one widget per entity, 12 per page (4 x 3): lights with brightness, switches, thermostats with +/-, covers with up/stop/down, weather with forecast, media players and power sensors with history; other entities as tiles or values, scenes, scripts and buttons start on a tap. The layout is stored on the device and replaces the one it has.",
         "data": {
           "title": "Title of the first page",
           "clock": "Show a clock",

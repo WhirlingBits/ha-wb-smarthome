@@ -32,10 +32,14 @@ For devices with a display ([Tegulo](https://gitlab.whirlingbits.de/whirlingbits
 `Display.*`) the configuration page has a page **Display**. The layout is **stored on the device**, with the data
 source of each widget; Home Assistant keeps no copy:
 
-- **Choose entities:** a clock and one tile per entity, 12 per page (4 × 3). Lights, switches, covers and other
-  switchable entities toggle on a tap; scenes, scripts, buttons and automations start; sensors show their value.
+- **Choose entities:** a clock and one widget per entity, 12 per page (4 × 3): lights (`light`, brightness),
+  switches (`switch`), climate entities (`thermostat` with −/+), covers (`cover`, up/stop/down), weather (`weather`,
+  forecast of 3 days), media players (`media`), power sensors (`energy`); other switchable entities as tiles that
+  toggle on a tap, scenes, scripts, buttons and automations as buttons, sensors with their value.
 - **Edit the layout (YAML):** shows what the device stores: pages, grid, positions, actions and the `source` of
-  each widget (`homeassistant: <entity id>`, short `entity_id`):
+  each widget (`homeassistant: <entity id>`, short `entity_id`), or one entity per field of the widget type
+  (`homeassistant: {temperature: sensor.t, humidity: sensor.h}`; fields in the
+  [Display API](https://gitlab.whirlingbits.de/whirlingbits/tegulo-firmware/-/blob/main/docs/display-api.md#widgets)):
 
 ```yaml
 home: home
@@ -49,6 +53,9 @@ pages:
          source: {homeassistant: light.desk, openhab: Desk_Light}}
       - {id: temp, type: sensor, label: Temperature, col: 3, row: 0, entity_id: sensor.office_temperature}
       - {id: focus, type: button, label: Focus, col: 2, row: 1, action: press, entity_id: scene.focus}
+      - {id: heating, type: thermostat, label: Heating, col: 0, row: 2, entity_id: climate.office}
+      - {id: room, type: climate, label: Room, col: 1, row: 2,
+         source: {homeassistant: {temperature: sensor.office_temperature, humidity: sensor.office_humidity}}}
       - {id: more, type: button, label: More, col: 3, row: 2, action: page, target_page: detail}
   - id: detail
     title: Detail
@@ -56,9 +63,15 @@ pages:
     widgets: []
 ```
 
-On every connect Home Assistant reads the layout from the device and then only sends the values of its sources
-(changes in batches, all of them every minute; the device greys out values not renewed for 3 minutes) and runs the action of a tapped widget (`toggle`: `homeassistant.toggle`, `press`: `scene.turn_on`,
-`script.turn_on`, `button.press`, `input_button.press`, `automation.trigger`, otherwise `homeassistant.turn_on`).
+On every connect Home Assistant reads the layout from the device. **The device asks for values**: after the
+connect, when another page is shown and every minute. Home Assistant answers with the values of its sources (one
+entity: state and attributes, e.g. `current_temperature`, `hvac_action`, `current_position`, `media_title`; the
+forecast of a weather entity through `weather.get_forecasts`, at most every 30 minutes) and sends the changes of
+the shown page until the next request. Taps and controls run what fits the widget: `toggle`:
+`homeassistant.toggle`; `press`: `scene.turn_on`, `script.turn_on`, `button.press`, `input_button.press`,
+`automation.trigger`, otherwise `homeassistant.turn_on`; brightness: `light.turn_on`; target temperature:
+`climate.set_temperature` (or `number`/`input_number.set_value` for a field entity); covers: `cover.open_cover`,
+`stop_cover`, `close_cover`; media: `media_player.media_play_pause`, `media_next_track`, `media_previous_track`.
 It writes the layout only when the page is saved, and keeps the `openhab` sources of the same widgets, so a
 display can show items of openHAB and entities of Home Assistant side by side. The layout is checked with the
 rules and limits of the device (`wb_smarthome.display`). A layout that an earlier version kept in the options is

@@ -1,13 +1,19 @@
 """Display devices (Tegulo): layout format, validation and the Display.* methods.
 
 The device shows a layout of pages with widgets on a grid and **stores** it,
-including the data source of every widget per smart home system
-(``"source": {"homeassistant": "light.desk", "openhab": "Desk_Light"}``).
-Clients read the layout from the device (Display.GetLayout), send the values
-of their own sources and handle taps (event entity ``display_action``, value =
-widget id); they write the layout only when it is edited, keeping the sources
-of the other systems (:func:`merge_sources`). Specification: docs/display-api.md
-of the tegulo-firmware repository. The rules here are the same as in the
+including the data source of every widget per smart home system: one
+reference for the whole widget or one per field of its type
+(``"source": {"homeassistant": "climate.office", "openhab": {"current":
+"Office_Temp", "target": "Office_Setpoint"}}``, see :data:`WIDGETS`).
+
+The device asks for values: it sends the notification ``Display.Request``
+(:func:`parse_request`) after a client read the layout, after a new layout, when
+a page is shown and regularly. Clients answer with ``Display.SetValues`` for the
+requested widgets of their own sources and send the changes of the ``watch``
+widgets until the next request. Taps and controls arrive as ``Display.Action``
+(``{"widget", "action", "value"?}``). Clients write the layout only when it is
+edited, keeping the sources of the other systems (:func:`merge_sources`).
+Specification: docs/display-api.md of the tegulo-firmware repository. The rules here are the same as in the
 firmware (ui/core/tg_model.c), so a layout that passes :func:`validate_layout`
 is accepted by the device.
 """
@@ -17,14 +23,19 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from dataclasses import dataclass
 from typing import Any
 
 METHOD_DISPLAY_GET_INFO = "Display.GetInfo"
 METHOD_DISPLAY_GET_LAYOUT = "Display.GetLayout"
 METHOD_DISPLAY_SET_LAYOUT = "Display.SetLayout"
 METHOD_DISPLAY_SET_VALUES = "Display.SetValues"
+#: Notifications of the device
+NOTIFY_DISPLAY_REQUEST = "Display.Request"
+NOTIFY_DISPLAY_ACTION = "Display.Action"
 
-#: Event entity of the device for taps; NotifyEvent value = widget id
+#: Event entity of the device for taps of tiles and buttons (automations); NotifyEvent value = widget id.
+#: Clients act on Display.Action, not on this event.
 DISPLAY_ACTION_ENTITY = "display_action"
 
 MAX_PAGES = 16
@@ -32,31 +43,47 @@ MAX_WIDGETS_PER_PAGE = 24
 MAX_GRID = 8
 MAX_ID_LEN = 23
 MAX_STATE_LEN = 63
-MAX_SOURCES = 2
+MAX_SOURCES = 4
 MAX_SYSTEM_LEN = 15
 MAX_SOURCE_LEN = 63
-
-#: The device greys out values not renewed for this time (default of the firmware,
-#: Display.GetInfo "value_max_age_s"); clients send all values regularly.
+#: Bytes for the sources of all widgets (compact JSON + 1 each), Display.GetInfo "source_pool"
+SOURCE_POOL = 32768
+MAX_ENERGY_WIDGETS = 8
+MAX_ATTR_LEN = 31
+#: Defaults of the firmware (Display.GetInfo "request_interval_s", "value_max_age_s")
+REQUEST_INTERVAL_S = 60
 VALUE_MAX_AGE_S = 180
-#: How often clients send all values: every minute, at most a third of the age
-REFRESH_SECONDS = 60
-
-
-def refresh_interval(info: dict[str, Any] | None) -> int:
-    """Seconds between two full value updates for a device with @info (Display.GetInfo)."""
-    age = int((info or {}).get("value_max_age_s") or VALUE_MAX_AGE_S)
-    return max(5, min(REFRESH_SECONDS, age // 3))
 
 
 #: Source keys of the integrations
 SOURCE_HOMEASSISTANT = "homeassistant"
 SOURCE_OPENHAB = "openhab"
 
-WIDGET_TYPES = ("clock", "tile", "sensor", "text", "button")
+#: The widget catalog (firmware ui/core/tg_model.c): fields, the first one is the state
+#: and the others are "attrs" of Display.SetValues; controls the widget has itself.
+WIDGETS: dict[str, dict[str, tuple[str, ...]]] = {
+    "clock": {"fields": (), "controls": ()},
+    "tile": {"fields": ("state",), "controls": ()},
+    "sensor": {"fields": ("state",), "controls": ()},
+    "text": {"fields": ("state",), "controls": ()},
+    "button": {"fields": (), "controls": ()},
+    "light": {"fields": ("state", "brightness"), "controls": ("toggle", "set")},
+    "switch": {"fields": ("state",), "controls": ("toggle",)},
+    "thermostat": {"fields": ("current", "target", "mode", "action"), "controls": ("set",)},
+    "climate": {"fields": ("temperature", "humidity", "co2"), "controls": ()},
+    "cover": {"fields": ("state", "position"), "controls": ("up", "stop", "down")},
+    "weather": {"fields": ("condition", "temperature", "humidity", "wind", "day1", "day2", "day3"), "controls": ()},
+    "energy": {"fields": ("power", "today"), "controls": ()},
+    "media": {"fields": ("state", "title", "artist", "volume"), "controls": ("previous", "play_pause", "next")},
+    "car": {"fields": ("battery", "range", "charging", "plugged", "location"), "controls": ()},
+}
+WIDGET_TYPES = tuple(WIDGETS)
+#: Actions of a layout ("action" of a widget without own controls)
 ACTIONS = ("toggle", "press", "page")
+#: Controls of the predefined widgets (Display.Action)
+CONTROL_ACTIONS = ("set", "up", "down", "stop", "play_pause", "next", "previous")
 #: Actions the client executes (``page`` is handled on the device)
-CLIENT_ACTIONS = ("toggle", "press")
+CLIENT_ACTIONS = ("toggle", "press", *CONTROL_ACTIONS)
 
 _ID = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_ID_LEN)
 
@@ -69,6 +96,38 @@ _PAGE_KEYS = ("id", "title", "nav", "grid")
 
 class LayoutError(ValueError):
     """The layout breaks a rule of the device; the message names the page or widget."""
+
+
+def _compact(value: Any) -> bytes:
+    """JSON as the device keeps it (cJSON_PrintUnformatted)."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _ref_ok(ref: Any) -> bool:
+    return isinstance(ref, str) and 1 <= len(ref.encode()) <= MAX_SOURCE_LEN
+
+
+def _check_source(wid: str, wtype: str, source: Any) -> None:
+    if not isinstance(source, dict):
+        raise LayoutError(f"widget '{wid}': source must be an object (system: reference)")
+    if len(source) > MAX_SOURCES:
+        raise LayoutError(f"widget '{wid}': at most {MAX_SOURCES} sources")
+    fields = WIDGETS[wtype]["fields"]
+    for system, ref in source.items():
+        if not _SYSTEM.match(system):
+            raise LayoutError(f"widget '{wid}': invalid source system '{system}'")
+        if isinstance(ref, dict):
+            if not ref:
+                raise LayoutError(f"widget '{wid}': source of {system} has no fields")
+            for field, field_ref in ref.items():
+                if field not in fields:
+                    raise LayoutError(f"widget '{wid}': a {wtype} has no field '{field}' ({', '.join(fields)})")
+                if not _ref_ok(field_ref):
+                    raise LayoutError(f"widget '{wid}': source of {system}.{field} must be text of "
+                                      f"1..{MAX_SOURCE_LEN} characters")
+        elif not _ref_ok(ref):
+            raise LayoutError(f"widget '{wid}': source of {system} must be text of 1..{MAX_SOURCE_LEN} "
+                              f"characters or an object of fields")
 
 
 def _int(value: Any, default: int, low: int, high: int, what: str) -> int:
@@ -88,6 +147,9 @@ def validate_layout(layout: Any, info: dict[str, Any] | None = None) -> None:
     """
     max_pages = int((info or {}).get("max_pages") or MAX_PAGES)
     max_widgets = int((info or {}).get("max_widgets_per_page") or MAX_WIDGETS_PER_PAGE)
+    max_pool = int((info or {}).get("source_pool") or SOURCE_POOL)
+    max_energy = int((info or {}).get("max_energy_widgets") or MAX_ENERGY_WIDGETS)
+    energy = pool = 0
     if not isinstance(layout, dict):
         raise LayoutError("layout must be an object")
     pages = layout.get("pages")
@@ -137,20 +199,22 @@ def validate_layout(layout: Any, info: dict[str, Any] | None = None) -> None:
             action = widget.get("action")
             if action is not None and action not in ACTIONS:
                 raise LayoutError(f"widget '{wid}': unknown action '{action}'")
+            wtype = widget["type"]
+            if action is not None and WIDGETS[wtype]["controls"]:
+                raise LayoutError(f"widget '{wid}': a {wtype} has its own controls, no action")
+            if wtype == "energy":
+                energy += 1
+                if energy > max_energy:
+                    raise LayoutError(f"widget '{wid}': at most {max_energy} energy widgets")
             if action == "page" and widget.get("target_page") not in page_ids:
                 raise LayoutError(f"widget '{wid}': target page '{widget.get('target_page')}' not found")
             source = widget.get("source")
             if source is not None:
-                if not isinstance(source, dict):
-                    raise LayoutError(f"widget '{wid}': source must be an object (system: id)")
-                if len(source) > MAX_SOURCES:
-                    raise LayoutError(f"widget '{wid}': at most {MAX_SOURCES} sources")
-                for system, ref in source.items():
-                    if not _SYSTEM.match(system):
-                        raise LayoutError(f"widget '{wid}': invalid source system '{system}'")
-                    if not isinstance(ref, str) or not 1 <= len(ref.encode()) <= MAX_SOURCE_LEN:
-                        raise LayoutError(f"widget '{wid}': source of {system} must be text of "
-                                          f"1..{MAX_SOURCE_LEN} characters")
+                _check_source(wid, wtype, source)
+                if source:
+                    pool += len(_compact(source)) + 1
+                    if pool > max_pool:
+                        raise LayoutError(f"widget '{wid}': sources of the layout exceed {max_pool} bytes")
     if not any_nav:
         raise LayoutError("at least one page must be in the navigation")
     home = layout.get("home")
@@ -178,10 +242,90 @@ def layout_version(layout: dict[str, Any]) -> int:
     return zlib.crc32(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()) & 0x7FFFFFFF
 
 
-def widget_source(widget: dict[str, Any], system: str) -> str | None:
-    """The source (entity id, item name, ...) of @widget for @system, or None."""
+def widget_source(widget: dict[str, Any], system: str) -> str | dict[str, str] | None:
+    """The source of @widget for @system: a reference (entity id, item name, ...),
+    an object of references per field, or None."""
     source = widget.get("source")
     return source.get(system) if isinstance(source, dict) else None
+
+
+def source_refs(widget: dict[str, Any], system: str) -> tuple[str | None, dict[str, str]]:
+    """(reference for the whole widget, references per field) of @widget for @system.
+
+    ``{"homeassistant": "climate.office"}`` -> ``("climate.office", {})``;
+    ``{"openhab": {"current": "T", "target": "S"}}`` -> ``(None, {"current": "T", "target": "S"})``.
+    """
+    ref = widget_source(widget, system)
+    if isinstance(ref, str):
+        return ref, {}
+    if isinstance(ref, dict):
+        return None, {k: v for k, v in ref.items() if isinstance(v, str)}
+    return None, {}
+
+
+def widget_fields(widget_type: str) -> tuple[str, ...]:
+    """Fields of @widget_type, the first one is the state."""
+    return WIDGETS.get(widget_type, {}).get("fields", ())
+
+
+def value_entry(widget: dict[str, Any], fields: dict[str, Any], unit: str | None = None,
+                series: list[float] | None = None) -> dict[str, Any]:
+    """An entry of Display.SetValues from values per field of @widget's type: the first
+    field becomes ``state``, the others ``attrs`` (None removes one). Texts are clipped."""
+    names = widget_fields(widget.get("type", ""))
+    entry: dict[str, Any] = {"widget": widget["id"]}
+    attrs: dict[str, Any] = {}
+    for name, value in fields.items():
+        if names and name == names[0]:
+            if value is not None:
+                entry["state"] = clip_state(str(value))
+        elif name in names:
+            attrs[name] = _clip(value, MAX_ATTR_LEN) if isinstance(value, str) else value
+    if attrs:
+        entry["attrs"] = attrs
+    if unit:
+        entry["unit"] = unit
+    if series is not None:
+        entry["series"] = series
+    return entry
+
+
+def forecast_day(day: str, condition: str, high: Any, low: Any) -> str:
+    """A day of the weather widget ("day1".."day3"): ``"Mo|rainy|14|8"``."""
+    def num(value: Any) -> str:
+        try:
+            return str(round(float(value)))
+        except (TypeError, ValueError):
+            return "-"
+    return _clip(f"{day}|{condition}|{num(high)}|{num(low)}", MAX_ATTR_LEN, ellipsis=False)
+
+
+@dataclass
+class DisplayRequest:
+    """Params of the Display.Request notification of the device."""
+
+    reason: str
+    layout_version: int
+    page: str
+    widgets: list[str]
+    watch: list[str]
+
+
+def parse_request(params: Any) -> DisplayRequest | None:
+    """The Display.Request of the device, or None if @params is malformed."""
+    if not isinstance(params, dict):
+        return None
+    widgets, watch = params.get("widgets"), params.get("watch", [])
+    if not isinstance(widgets, list) or not isinstance(watch, list):
+        return None
+    version = params.get("layout_version")
+    return DisplayRequest(
+        reason=str(params.get("reason", "refresh")),
+        layout_version=version if isinstance(version, int) and not isinstance(version, bool) else 0,
+        page=str(params.get("page", "")),
+        widgets=[w for w in widgets if isinstance(w, str)],
+        watch=[w for w in watch if isinstance(w, str)],
+    )
 
 
 def merge_sources(layout: dict[str, Any], current: dict[str, Any] | None, system: str) -> dict[str, Any]:
@@ -205,9 +349,15 @@ def iter_widgets(layout: dict[str, Any]):
         yield from page.get("widgets") or []
 
 
+def _clip(text: str, limit: int, ellipsis: bool = True) -> str:
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text
+    if not ellipsis:
+        return raw[:limit].decode(errors="ignore")
+    return raw[: limit - 3].decode(errors="ignore") + "…"
+
+
 def clip_state(text: str) -> str:
     """Values longer than the device keeps (63 bytes UTF-8) are cut, with an ellipsis."""
-    raw = text.encode()
-    if len(raw) <= MAX_STATE_LEN:
-        return text
-    return raw[: MAX_STATE_LEN - 3].decode(errors="ignore") + "…"
+    return _clip(text, MAX_STATE_LEN)

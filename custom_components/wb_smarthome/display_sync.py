@@ -1,48 +1,55 @@
-"""Displays (Tegulo): layout, values and taps between Home Assistant and the device.
+"""Displays (Tegulo): layout, values and controls between Home Assistant and the device.
 
 The device stores the layout, including the data source of every widget per
-smart home system (``"source": {"homeassistant": "light.desk", ...}``). Home
-Assistant reads it on every connect (Display.GetLayout) and then only sends the
-values of its own sources and runs the configured action when a widget is
-tapped (event entity ``display_action``, value = widget id). The layout is
-written only when it is edited on the configuration page, keeping the sources
-of other systems (openHAB) on the same display. Nothing else can be triggered
-from the device.
+smart home system: one entity for the whole widget (``"source":
+{"homeassistant": "climate.office"}``, its state and attributes fill the fields
+of the widget type) or one entity per field (``{"homeassistant":
+{"temperature": "sensor.t", "humidity": "sensor.h"}}``). Home Assistant reads
+the layout on every connect (Display.GetLayout). The device asks for values
+(notification Display.Request): Home Assistant answers with the values of its
+own sources and sends the changes of the requested ``watch`` widgets until the
+next request. Taps and controls arrive as Display.Action and run the service
+that fits the widget; nothing else can be triggered from the device. The
+layout is written only when it is edited on the configuration page, keeping
+the sources of other systems (openHAB) on the same display.
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import (
-    async_call_later,
-    async_track_state_change_event,
-    async_track_time_interval,
-)
-from homeassistant.util import slugify
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.util import dt as dt_util, slugify
 
 from .const import CONF_DISPLAY
 from .lib.wb_smarthome import RpcError, WbSmarthomeDevice, WbSmarthomeError
 from .lib.wb_smarthome.display import (
-    DISPLAY_ACTION_ENTITY,
     MAX_ID_LEN,
     MAX_PAGES,
+    NOTIFY_DISPLAY_ACTION,
+    NOTIFY_DISPLAY_REQUEST,
     SOURCE_HOMEASSISTANT,
+    WIDGETS,
+    DisplayRequest,
     LayoutError,
     clip_state,
     device_layout,
+    forecast_day,
     iter_widgets,
     merge_sources,
-    refresh_interval,
+    parse_request,
+    source_refs,
     validate_layout,
-    widget_source,
+    value_entry,
+    widget_fields,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,6 +74,21 @@ PRESS_SERVICES = {
 
 GRID_COLS, GRID_ROWS = 4, 3
 LABEL_LEN = 39
+#: Daily forecasts of weather entities are asked for at most this often (weather.get_forecasts)
+FORECAST_CACHE_SECONDS = 1800
+WEEKDAYS = {"de": ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"), "en": ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")}
+
+#: Predefined widgets for an entity of a domain (generated layouts)
+DOMAIN_WIDGETS = {
+    "light": "light", "switch": "switch", "input_boolean": "switch", "fan": "switch", "siren": "switch",
+    "climate": "thermostat", "water_heater": "thermostat", "cover": "cover", "weather": "weather",
+    "media_player": "media",
+}
+#: Fields of predefined widgets that are numbers (controls and bars need them)
+NUMBER_FIELDS = {"brightness", "current", "target", "temperature", "humidity", "co2", "position", "volume",
+                 "battery", "power"}
+#: Fields that are on/off
+BOOL_FIELDS = {"charging", "plugged"}
 
 
 def get_display_sync(hass: HomeAssistant, entry_id: str) -> DisplaySync | None:
@@ -117,7 +139,12 @@ def _widget_for(hass: HomeAssistant, entity_id: str, widget_id: str) -> dict[str
     state = hass.states.get(entity_id)
     label = (state.name if state else entity_id.split(".", 1)[1])[:LABEL_LEN]
     widget: dict[str, Any] = {"id": widget_id, "label": label, "source": {SOURCE_HOMEASSISTANT: entity_id}}
-    if domain in PRESS_SERVICES:
+    device_class = state.attributes.get("device_class") if state else None
+    if domain in DOMAIN_WIDGETS:
+        widget["type"] = DOMAIN_WIDGETS[domain]
+    elif domain == "sensor" and device_class == "power":
+        widget["type"] = "energy"
+    elif domain in PRESS_SERVICES:
         widget.update(type="button", action="press")
     elif domain in SENSOR_DOMAINS:
         widget["type"] = "sensor"
@@ -183,20 +210,110 @@ def check_config(hass: HomeAssistant, config: Any, info: dict[str, Any] | None =
     """Rules of the device plus the entities: raises LayoutError with a message for the user."""
     validate_layout(config, info)
     for widget in iter_widgets(config):
-        entity_id = widget_source(widget, SOURCE_HOMEASSISTANT)
-        if entity_id is None:
-            continue
-        if "." not in entity_id:
-            raise LayoutError(f"widget '{widget['id']}': {entity_id} is not an entity id like light.desk")
-        if widget.get("action") == "toggle" and entity_id.split(".", 1)[0] in PRESS_SERVICES:
-            raise LayoutError(f"widget '{widget['id']}': {entity_id} cannot be toggled, use action press")
+        main, fields = source_refs(widget, SOURCE_HOMEASSISTANT)
+        for entity_id in ([main] if main else []) + list(fields.values()):
+            if "." not in entity_id:
+                raise LayoutError(f"widget '{widget['id']}': {entity_id} is not an entity id like light.desk")
+        if main and widget.get("action") == "toggle" and main.split(".", 1)[0] in PRESS_SERVICES:
+            raise LayoutError(f"widget '{widget['id']}': {main} cannot be toggled, use action press")
+
+
+# ---------------------------------------------------------------------------
+# Values of the predefined widgets
+# ---------------------------------------------------------------------------
+def _number(value: Any) -> float | int | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+def _with_unit(state: State) -> str:
+    unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+    return f"{state.state} {unit}" if unit else state.state
+
+
+def _location(hass: HomeAssistant, state: State) -> str:
+    german = (hass.config.language or "en").startswith("de")
+    if state.state == "home":
+        return "Zuhause" if german else "Home"
+    if state.state == "not_home":
+        return "Unterwegs" if german else "Away"
+    zone = hass.states.get(f"zone.{state.state}")
+    return zone.name if zone else state.state
+
+
+def _field_value(hass: HomeAssistant, field: str, state: State | None) -> Any:
+    """The value of one field from the entity given for it."""
+    if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        return None
+    if field in BOOL_FIELDS:
+        return state.state in ("on", "true", "charging", "home")
+    if field == "location":
+        return _location(hass, state)
+    if field == "brightness" and state.domain == "light":
+        return _brightness(state)
+    if field in ("current", "temperature") and state.domain == "climate":
+        return _number(state.attributes.get("current_temperature"))
+    if field == "target" and state.domain in ("climate", "water_heater"):
+        return _number(state.attributes.get("temperature"))
+    if field == "position" and state.domain == "cover":
+        return _number(state.attributes.get("current_position"))
+    if field == "state":
+        return state.state
+    if field in NUMBER_FIELDS:
+        number = _number(state.state)
+        return number if number is not None else state.state
+    return _with_unit(state) if field in ("range", "today", "wind") else state.state
+
+
+def _brightness(state: State) -> int | None:
+    value = state.attributes.get("brightness")
+    return round(value * 100 / 255) if isinstance(value, (int, float)) and state.state == "on" else None
+
+
+def _entity_fields(hass: HomeAssistant, widget_type: str, state: State) -> dict[str, Any]:
+    """The fields of @widget_type from one entity (state and attributes)."""
+    a = state.attributes
+    if widget_type == "light":
+        return {"state": state.state, "brightness": _brightness(state)}
+    if widget_type == "switch":
+        return {"state": state.state}
+    if widget_type == "thermostat":
+        return {"current": _number(a.get("current_temperature")), "target": _number(a.get("temperature")),
+                "mode": state.state, "action": a.get("hvac_action")}
+    if widget_type == "climate":
+        if state.domain == "climate":
+            return {"temperature": _number(a.get("current_temperature")), "humidity": _number(a.get("current_humidity"))}
+        return {"temperature": _number(state.state)}
+    if widget_type == "cover":
+        return {"state": state.state, "position": _number(a.get("current_position"))}
+    if widget_type == "weather":
+        wind = a.get("wind_speed")
+        return {"condition": state.state, "temperature": _number(a.get("temperature")),
+                "humidity": _number(a.get("humidity")),
+                "wind": f"{wind} {a.get('wind_speed_unit') or ''}".strip() if wind is not None else None}
+    if widget_type == "media":
+        volume = a.get("volume_level")
+        return {"state": state.state, "title": a.get("media_title"), "artist": a.get("media_artist"),
+                "volume": round(volume * 100) if isinstance(volume, (int, float)) else None}
+    first = widget_fields(widget_type)[:1]
+    return {first[0]: _field_value(hass, first[0], state)} if first else {}
+
+
+def _unit(hass: HomeAssistant, widget_type: str, state: State | None) -> str | None:
+    if widget_type in ("thermostat", "weather") or (widget_type == "climate" and state and state.domain == "climate"):
+        unit = state.attributes.get("temperature_unit") if state and widget_type == "weather" else None
+        return unit or hass.config.units.temperature_unit
+    return state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state else None
 
 
 # ---------------------------------------------------------------------------
 # Synchronisation
 # ---------------------------------------------------------------------------
 class DisplaySync:
-    """Keeps one display device in step with the entities of its layout."""
+    """Answers the requests of one display device and runs its controls."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, device: WbSmarthomeDevice) -> None:
         self.hass = hass
@@ -204,28 +321,36 @@ class DisplaySync:
         self.device = device
         self.info: dict[str, Any] | None = None  # Display.GetInfo; None: no display (or not reached yet)
         self.layout: dict[str, Any] | None = None  # as stored on the device (Display.GetLayout)
-        self._widgets: dict[str, dict[str, Any]] = {}
-        self._by_entity: dict[str, list[str]] = {}
+        self._widgets: dict[str, dict[str, Any]] = {}  # widgets with a Home Assistant source
+        self._watch: set[str] = set()
+        self._by_entity: dict[str, set[str]] = {}  # entities of the watched widgets
         self._pending: set[str] = set()
+        self._forecasts: dict[str, tuple[float, list[str]]] = {}
         self._unsubs: list[CALLBACK_TYPE] = []
         self._unsub_states: CALLBACK_TYPE | None = None
         self._unsub_flush: CALLBACK_TYPE | None = None
-        self._unsub_refresh: CALLBACK_TYPE | None = None
         self._lock = asyncio.Lock()
 
     def _index(self) -> None:
-        self._widgets = {w["id"]: w for w in iter_widgets(self.layout or {})}
-        self._by_entity = {}
-        for widget in self._widgets.values():
-            entity_id = widget_source(widget, SOURCE_HOMEASSISTANT)
-            if entity_id and widget.get("type") not in ("clock", "button"):
-                self._by_entity.setdefault(entity_id, []).append(widget["id"])
+        self._widgets = {
+            w["id"]: w for w in iter_widgets(self.layout or {})
+            if w.get("type") != "clock" and "text" not in w and any(source_refs(w, SOURCE_HOMEASSISTANT))
+        }
+
+    def _shows_value(self, widget_id: str) -> bool:
+        """Buttons only start their source, clocks have none."""
+        widget = self._widgets.get(widget_id)
+        return widget is not None and widget.get("type") not in ("clock", "button")
+
+    def _entities(self, widget: dict[str, Any]) -> set[str]:
+        main, fields = source_refs(widget, SOURCE_HOMEASSISTANT)
+        return ({main} if main else set()) | set(fields.values())
 
     @callback
     def start(self) -> None:
         self.hass.data.setdefault(DATA_DISPLAY, {})[self.entry.entry_id] = self
         self._unsubs.append(self.device.subscribe_availability(self._availability_changed))
-        self._unsubs.append(self.device.subscribe_event(self._on_event))
+        self._unsubs.append(self.device.subscribe_notification(self._on_notification))
         if self.device.connected:
             self.entry.async_create_background_task(self.hass, self.async_sync(), "wb_smarthome display sync")
 
@@ -244,50 +369,39 @@ class DisplaySync:
         if self._unsub_flush:
             self._unsub_flush()
             self._unsub_flush = None
-        if self._unsub_refresh:
-            self._unsub_refresh()
-            self._unsub_refresh = None
         self._pending.clear()
+        self._by_entity = {}
 
     @callback
     def _availability_changed(self, *_args: object) -> None:
         if self.device.connected:
-            # (Re)connected or woken up: read what the device shows, send the values
+            # (Re)connected or woken up: read the layout; the device asks for the values then
             self.entry.async_create_background_task(self.hass, self.async_sync(), "wb_smarthome display sync")
+        else:
+            self._stop_tracking()
 
     async def async_sync(self) -> None:
-        """Read the layout from the device, send the values of its Home Assistant sources, follow them."""
+        """Read the layout from the device (it sends Display.Request afterwards)."""
         async with self._lock:
             try:
-                self.info = await self.device.display_info()
+                await self._read()
                 if self.info is None:
-                    self._stop_tracking()
                     return
-                self.layout = await self.device.get_display_layout() or None
                 await self._migrate_options()
-                await self._follow()
+                if "request_interval_s" not in self.info:
+                    # Firmware without Display.Request: send everything and follow it
+                    every = list(self._widgets)
+                    await self._answer(DisplayRequest("connect", 0, "", every, every))
             except WbSmarthomeError as err:
                 _LOGGER.warning("%s: display not updated: %s", self.device.host, err)
 
-    async def _follow(self) -> None:
-        """Values of all Home Assistant sources of the layout, then follow their changes."""
+    async def _read(self) -> None:
+        self.info = await self.device.display_info()
+        if self.info is None:
+            self._stop_tracking()
+            return
+        self.layout = await self.device.get_display_layout() or None
         self._index()
-        self._stop_tracking()
-        values = [self._value(wid) for ids in self._by_entity.values() for wid in ids]
-        if values:
-            await self.device.set_display_values(values)
-        if self._by_entity:
-            self._unsub_states = async_track_state_change_event(self.hass, list(self._by_entity), self._state_changed)
-            # All values regularly, so the device can grey out what is not renewed (value_max_age_s)
-            self._unsub_refresh = async_track_time_interval(
-                self.hass, self._refresh_all, timedelta(seconds=refresh_interval(self.info))
-            )
-
-    @callback
-    def _refresh_all(self, _now: object) -> None:
-        values = [self._value(wid) for ids in self._by_entity.values() for wid in ids]
-        if values and self.device.connected:
-            self.entry.async_create_background_task(self.hass, self._send(values), "wb_smarthome display refresh")
 
     async def _migrate_options(self) -> None:
         """Earlier versions kept the layout in the options: write it to the device once, then drop it."""
@@ -307,22 +421,111 @@ class DisplaySync:
         stored = device_layout(merged)
         await self.device.set_display_layout(stored)
         self.layout = stored
+        self._index()
 
     async def async_write_layout(self, layout: dict[str, Any]) -> None:
         """Configuration page: store an edited layout on the device (with the sources of other
         systems kept). Raises LayoutError, RpcError (rejected) or WbSmarthomeError (not reachable).
-        The device announces new entities (page options) afterwards and the entry reloads."""
+        The device asks for the values of the new layout; it announces new entities (page
+        options) afterwards and the entry reloads."""
         async with self._lock:
             if self.info is None:
                 self.info = await self.device.display_info()
             if self.layout is None:
                 self.layout = await self.device.get_display_layout() or None
             await self._write(layout)
-            await self._follow()
 
-    def _value(self, widget_id: str) -> dict[str, str]:
-        entity_id = widget_source(self._widgets[widget_id], SOURCE_HOMEASSISTANT) or ""
-        return {"widget": widget_id, **format_value(self.hass, self.hass.states.get(entity_id))}
+    # ------------------------------------------------------------------
+    # Requests of the device
+    # ------------------------------------------------------------------
+    @callback
+    def _on_notification(self, method: str, params: dict[str, Any]) -> None:
+        if method == NOTIFY_DISPLAY_REQUEST:
+            request = parse_request(params)
+            if request is not None:
+                self.entry.async_create_background_task(
+                    self.hass, self._handle_request(request), "wb_smarthome display request")
+        elif method == NOTIFY_DISPLAY_ACTION:
+            self._on_action(params)
+
+    async def _handle_request(self, request: DisplayRequest) -> None:
+        async with self._lock:  # after a running sync: the layout is known then
+            try:
+                if self.layout is None or request.layout_version != self.layout.get("version", 0):
+                    await self._read()  # changed by another system (openHAB) or not read yet
+                    if self.info is None:
+                        return
+                await self._answer(request)
+            except WbSmarthomeError as err:
+                _LOGGER.debug("%s: request not answered: %s", self.device.host, err)
+
+    async def _answer(self, request: DisplayRequest) -> None:
+        """Values of the requested widgets with Home Assistant sources; follow the watched ones."""
+        self._follow(request.watch)
+        values = [await self._value(wid) for wid in request.widgets if self._shows_value(wid)]
+        if values:
+            await self.device.set_display_values(values)
+
+    def _follow(self, watch: list[str]) -> None:
+        self._watch = {wid for wid in watch if self._shows_value(wid)}
+        by_entity: dict[str, set[str]] = {}
+        for wid in self._watch:
+            for entity_id in self._entities(self._widgets[wid]):
+                by_entity.setdefault(entity_id, set()).add(wid)
+        if by_entity.keys() == self._by_entity.keys():
+            self._by_entity = by_entity
+            return
+        self._stop_tracking()
+        self._by_entity = by_entity
+        if by_entity:
+            self._unsub_states = async_track_state_change_event(self.hass, list(by_entity), self._state_changed)
+
+    async def _value(self, widget_id: str) -> dict[str, Any]:
+        widget = self._widgets[widget_id]
+        wtype = widget.get("type", "")
+        main, field_refs = source_refs(widget, SOURCE_HOMEASSISTANT)
+        main_state = self.hass.states.get(main) if main else None
+        if wtype in ("tile", "sensor", "text", "button"):
+            return {"widget": widget_id, **format_value(self.hass, main_state)}
+
+        fields: dict[str, Any] = {}
+        if main_state is not None and main_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            fields.update(_entity_fields(self.hass, wtype, main_state))
+            if wtype == "weather":
+                fields.update(await self._forecast(main_state))
+        elif main:
+            fields[widget_fields(wtype)[0]] = NO_VALUE
+        unit_state = main_state
+        for field, entity_id in field_refs.items():
+            state = self.hass.states.get(entity_id)
+            fields[field] = _field_value(self.hass, field, state)
+            if field == widget_fields(wtype)[0]:
+                unit_state = state
+        first = widget_fields(wtype)[0]
+        if fields.get(first) is None:
+            fields[first] = NO_VALUE if first in fields else None
+        return value_entry(widget, fields, unit=_unit(self.hass, wtype, unit_state))
+
+    async def _forecast(self, state: State) -> dict[str, str]:
+        """day1..day3 of a weather entity, from weather.get_forecasts (cached)."""
+        cached = self._forecasts.get(state.entity_id)
+        if cached is None or time.monotonic() - cached[0] > FORECAST_CACHE_SECONDS:
+            days: list[str] = []
+            try:
+                response = await self.hass.services.async_call(
+                    "weather", "get_forecasts", {ATTR_ENTITY_ID: state.entity_id, "type": "daily"},
+                    blocking=True, return_response=True)
+                names = WEEKDAYS["de" if (self.hass.config.language or "").startswith("de") else "en"]
+                for item in ((response or {}).get(state.entity_id) or {}).get("forecast", [])[:3]:
+                    when = dt_util.parse_datetime(str(item.get("datetime", "")))
+                    day = names[dt_util.as_local(when).weekday()] if when else ""
+                    days.append(forecast_day(day, str(item.get("condition", "")), item.get("temperature"),
+                                             item.get("templow")))
+            except (HomeAssistantError, ValueError) as err:
+                _LOGGER.debug("%s: no forecast: %s", state.entity_id, err)
+            cached = (time.monotonic(), days)
+            self._forecasts[state.entity_id] = cached
+        return {f"day{i + 1}": day for i, day in enumerate(cached[1])}
 
     @callback
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -334,37 +537,74 @@ class DisplaySync:
     def _flush(self, _now: object) -> None:
         self._unsub_flush = None
         widget_ids, self._pending = sorted(self._pending), set()
-        values = [self._value(wid) for wid in widget_ids if wid in self._widgets]
-        if values and self.device.connected:
-            self.entry.async_create_background_task(self.hass, self._send(values), "wb_smarthome display values")
+        widget_ids = [wid for wid in widget_ids if wid in self._watch]
+        if widget_ids and self.device.connected:
+            self.entry.async_create_background_task(self.hass, self._send(widget_ids), "wb_smarthome display values")
 
-    async def _send(self, values: list[dict[str, str]]) -> None:
+    async def _send(self, widget_ids: list[str]) -> None:
         try:
-            await self.device.set_display_values(values)
+            values = [await self._value(wid) for wid in widget_ids if wid in self._widgets]
+            if values:
+                await self.device.set_display_values(values)
         except WbSmarthomeError as err:
-            _LOGGER.debug("%s: values not sent (%s), sent again on reconnect", self.device.host, err)
+            _LOGGER.debug("%s: values not sent (%s), sent again on the next request", self.device.host, err)
 
     # ------------------------------------------------------------------
-    # Taps
+    # Taps and controls (Display.Action)
     # ------------------------------------------------------------------
     @callback
-    def _on_event(self, entity_id: str, event: str, value: str | None) -> None:
-        if entity_id != DISPLAY_ACTION_ENTITY or value is None:
+    def _on_action(self, params: dict[str, Any]) -> None:
+        widget_id, action, value = params.get("widget"), params.get("action"), params.get("value")
+        widget = self._widgets.get(widget_id) if isinstance(widget_id, str) else None
+        call = self._service_for(widget, action, value) if widget else None
+        if call is None:
+            _LOGGER.debug("%s: ignoring %s on widget %s", self.device.host, action, widget_id)
             return
-        widget = self._widgets.get(value)
-        target = widget_source(widget, SOURCE_HOMEASSISTANT) if widget else None
-        if widget is None or target is None or widget.get("action") != event:
-            _LOGGER.debug("%s: ignoring %s on widget %s", self.device.host, event, value)
-            return
-        domain = target.split(".", 1)[0]
-        if event == "toggle":
-            service = ("homeassistant", "toggle")
-        elif event == "press":
-            service = PRESS_SERVICES.get(domain, ("homeassistant", "turn_on"))
-        else:
-            return
+        domain, service, data = call
         self.entry.async_create_background_task(
-            self.hass,
-            self.hass.services.async_call(service[0], service[1], {ATTR_ENTITY_ID: target}, blocking=False),
-            "wb_smarthome display action",
-        )
+            self.hass, self._call(domain, service, data), "wb_smarthome display action")
+
+    async def _call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        try:
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except HomeAssistantError as err:
+            _LOGGER.warning("%s: %s.%s failed: %s", self.device.host, domain, service, err)
+
+    def _service_for(self, widget: dict[str, Any], action: Any, value: Any) -> tuple[str, str, dict[str, Any]] | None:
+        """The service for @action on @widget, or None if the widget does not have it."""
+        wtype = widget.get("type", "")
+        allowed = WIDGETS.get(wtype, {}).get("controls") or ((widget.get("action"),) if widget.get("action") else ())
+        if action not in allowed or action == "page":
+            return None
+        main, fields = source_refs(widget, SOURCE_HOMEASSISTANT)
+        first = widget_fields(wtype)[:1]
+        target = main or (fields.get(first[0]) if first else None)
+        number = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+        if action == "toggle":
+            return ("homeassistant", "toggle", {ATTR_ENTITY_ID: target}) if target else None
+        if action == "press":
+            if not target:
+                return None
+            domain, service = PRESS_SERVICES.get(target.split(".", 1)[0], ("homeassistant", "turn_on"))
+            return domain, service, {ATTR_ENTITY_ID: target}
+        if action == "set" and number is not None:
+            if wtype == "light" and target:
+                return "light", "turn_on", {ATTR_ENTITY_ID: target, "brightness_pct": max(1, min(100, round(number)))}
+            if wtype == "thermostat":
+                entity = fields.get("target") or main
+                if not entity:
+                    return None
+                domain = entity.split(".", 1)[0]
+                if domain in ("number", "input_number"):
+                    return domain, "set_value", {ATTR_ENTITY_ID: entity, "value": number}
+                service_domain = "water_heater" if domain == "water_heater" else "climate"
+                return service_domain, "set_temperature", {ATTR_ENTITY_ID: entity, "temperature": number}
+            return None
+        cover = {"up": "open_cover", "down": "close_cover", "stop": "stop_cover"}
+        if action in cover and target:
+            return "cover", cover[action], {ATTR_ENTITY_ID: target}
+        media = {"play_pause": "media_play_pause", "next": "media_next_track", "previous": "media_previous_track"}
+        if action in media and target:
+            return "media_player", media[action], {ATTR_ENTITY_ID: target}
+        return None

@@ -96,7 +96,7 @@
       },
       "display_entities": {
         "title": "Display: Entitäten",
-        "description": "Eine Uhr und eine Kachel pro Entität, 12 Kacheln pro Seite (4 × 3). Lichter, Schalter und Rollläden schalten beim Antippen um, Szenen, Skripte und Buttons werden gestartet. Das Layout wird auf dem Gerät gespeichert und ersetzt das bisherige.",
+        "description": "Eine Uhr und ein Widget pro Entität, 12 pro Seite (4 × 3): Lichter mit Helligkeit, Schalter, Thermostate mit +/−, Rollläden mit auf/stopp/ab, Wetter mit Vorhersage, Mediaplayer und Leistungssensoren mit Verlauf; andere Entitäten als Kachel oder Wert, Szenen, Skripte und Buttons starten beim Antippen. Das Layout wird auf dem Gerät gespeichert und ersetzt das bisherige.",
         "data": {
           "title": "Titel der ersten Seite",
           "clock": "Uhr anzeigen",

@@ -38,7 +38,7 @@ from .lib.wb_smarthome import (
 from . import device_store
 from .const import CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
 from .display_sync import DisplaySync, check_config, generate_layout, get_display_sync, normalize_layout
-from .lib.wb_smarthome.display import SOURCE_HOMEASSISTANT, LayoutError, iter_widgets, widget_source
+from .lib.wb_smarthome.display import SOURCE_HOMEASSISTANT, LayoutError, iter_widgets, source_refs
 from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
@@ -273,7 +273,7 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
         return self.async_show_menu(step_id="display", menu_options=["display_entities", "display_layout"])
 
     async def async_step_display_entities(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Quick setup: a clock and one tile per entity, in pages of 4 x 3."""
+        """Quick setup: a clock and one widget per entity (light, thermostat, cover, ...), in pages of 4 x 3."""
         sync = self._display_sync()
         current = (sync.layout if sync else None) or {}
         errors: dict[str, str] = {}
@@ -290,7 +290,7 @@ class WbSmarthomeOptionsFlow(OptionsFlow):
                 if await self._write_display(layout, errors, placeholders):
                     return self.async_create_entry(data=dict(self.config_entry.options))
         pages = current.get("pages") or [{}]
-        bound = [e for w in iter_widgets(current) if (e := widget_source(w, SOURCE_HOMEASSISTANT))]
+        bound = [e for w in iter_widgets(current) if (e := source_refs(w, SOURCE_HOMEASSISTANT)[0])]
         has_clock = any(w.get("type") == "clock" for w in iter_widgets(current)) or not current
         schema = vol.Schema(
             {
