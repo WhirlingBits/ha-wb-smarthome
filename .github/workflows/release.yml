@@ -1,0 +1,29 @@
+# Creates the GitHub release for a tag v<version> (HACS installs releases).
+# The tag comes from the GitLab mirror (CI job push_to_github).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the manifest version
+        run: |
+          version=$(jq -r .version custom_components/wb_smarthome/manifest.json)
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match manifest version ${version}"
+            exit 1
+          fi
+      - name: Package
+        run: cd custom_components/wb_smarthome && zip -r ../../wb_smarthome.zip . -x '*__pycache__*'
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" wb_smarthome.zip --title "${GITHUB_REF_NAME}" --generate-notes

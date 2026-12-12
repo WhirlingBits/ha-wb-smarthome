@@ -5,16 +5,18 @@
     "frontend",
     "panel_custom"
   ],
-  "codeowners": [],
+  "codeowners": [
+    "@matti122"
+  ],
   "config_flow": true,
   "dependencies": [
     "http",
     "websocket_api"
   ],
-  "documentation": "https://gitlab.whirlingbits.de/whirlingbits/ha-wb-smarthome",
+  "documentation": "https://github.com/WhirlingBits/ha-wb-smarthome",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://gitlab.whirlingbits.de/whirlingbits/ha-wb-smarthome/-/issues",
+  "issue_tracker": "https://github.com/WhirlingBits/ha-wb-smarthome/issues",
   "requirements": [],
   "version": "0.4.0",
   "zeroconf": [

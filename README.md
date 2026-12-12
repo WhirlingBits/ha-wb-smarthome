@@ -101,12 +101,22 @@ Without an internal URL the integration falls back to mDNS: it connects as soon 
 
 ### HACS
 
-HACS only installs from GitHub: the repository is mirrored to
-[github.com/WhirlingBits/ha-wb-smarthome](https://github.com/WhirlingBits/ha-wb-smarthome) by the manual CI job
-`push_to_github` (`.gitlab/ci/push_to_github.yml`, needs the CI/CD variable `GITHUB_TOKEN`).
+[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=WhirlingBits&repository=ha-wb-smarthome&category=integration)
 
 In HACS: *⋮ → Custom repositories*, add `https://github.com/WhirlingBits/ha-wb-smarthome` with type
-*Integration*, install *WB Smarthome* and restart Home Assistant.
+*Integration*, install *WB Smarthome* and restart Home Assistant. HACS offers the
+[releases](https://github.com/WhirlingBits/ha-wb-smarthome/releases) of this repository.
+
+### Releasing
+
+Development happens on GitLab; GitHub is a mirror for HACS. To publish a version:
+
+1. Set `version` in `custom_components/wb_smarthome/manifest.json`, commit and tag it as `v<version>`.
+2. Run the manual CI job `push_to_github` (`.gitlab/ci/push_to_github.yml`, needs the CI/CD variable
+   `GITHUB_TOKEN`); it pushes `main` and the tags.
+3. On GitHub the tag starts the workflow `release` (`.github/workflows/release.yml`): it checks that tag and
+   manifest version match and creates the release with `wb_smarthome.zip`. The workflow `validate` runs the HACS
+   and hassfest checks on every push.
 
 ### Manual
 
