@@ -32,7 +32,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import CONF_HUB_TOKEN, DOMAIN, safe_url
-from .display_sync import check_config, get_display_sync, normalize_layout
+from .display_sync import LayoutChanged, check_config, get_display_sync, normalize_layout
 from .lib.wb_smarthome import RpcError, WbSmarthomeDevice, WbSmarthomeError
 from .lib.wb_smarthome.display import ACTIONS, MAX_GRID, WIDGETS, LayoutError
 
@@ -214,11 +214,19 @@ async def ws_display_get(hass: HomeAssistant, connection: websocket_api.ActiveCo
     if sync is None or sync.info is None:
         connection.send_error(msg["id"], "not_display", "Not a display, or not connected yet")
         return
+    try:
+        await sync.async_refresh()  # the editor starts from what the device has now
+    except WbSmarthomeError:
+        pass  # not reachable: the last known layout, saving tells
     info = sync.info
+    if info is None:
+        connection.send_error(msg["id"], "not_display", "Not a display")
+        return
     catalog = info.get("widgets") or {name: {"fields": list(w["fields"]), "controls": list(w["controls"])}
                                       for name, w in WIDGETS.items()}
     connection.send_result(msg["id"], {
         "layout": {k: v for k, v in (sync.layout or {}).items() if k != "version"},
+        "version": (sync.layout or {}).get("version", 0),
         "info": {k: info.get(k) for k in ("kind", "touch", "width", "height", "max_pages", "max_widgets_per_page",
                                           "max_grid", "board") if k in info} | {"max_grid": info.get("max_grid", MAX_GRID)},
         "widgets": catalog,
@@ -227,7 +235,7 @@ async def ws_display_get(hass: HomeAssistant, connection: websocket_api.ActiveCo
 
 
 @websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/display_save", vol.Required("entry_id"): str,
-                                  vol.Required("layout"): dict})
+                                  vol.Required("layout"): dict, vol.Optional("version"): int})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_display_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
@@ -238,7 +246,10 @@ async def ws_display_save(hass: HomeAssistant, connection: websocket_api.ActiveC
     layout = normalize_layout(msg["layout"])
     try:
         check_config(hass, layout, sync.info)
-        await sync.async_write_layout(layout)
+        await sync.async_write_layout(layout, msg.get("version"))
+    except LayoutChanged as err:
+        connection.send_error(msg["id"], "layout_changed", str(err))
+        return
     except LayoutError as err:
         connection.send_error(msg["id"], "invalid_layout", str(err))
         return
@@ -248,4 +259,5 @@ async def ws_display_save(hass: HomeAssistant, connection: websocket_api.ActiveC
     except WbSmarthomeError as err:
         connection.send_error(msg["id"], "device_error", str(err))
         return
-    connection.send_result(msg["id"], {"layout": {k: v for k, v in (sync.layout or {}).items() if k != "version"}})
+    connection.send_result(msg["id"], {"layout": {k: v for k, v in (sync.layout or {}).items() if k != "version"},
+                                       "version": (sync.layout or {}).get("version", 0)})

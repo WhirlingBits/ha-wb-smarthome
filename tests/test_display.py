@@ -19,6 +19,7 @@ from custom_components.wb_smarthome.display_sync import (
     format_value,
     generate_layout,
     get_display_sync,
+    normalize_layout,
 )
 
 from .conftest import wait_for
@@ -455,3 +456,49 @@ async def test_layout_editor_websocket(hass: HomeAssistant, hass_ws_client, disp
 
     await client.send_json_auto_id({"type": "wb_smarthome/display_get", "entry_id": "nope"})
     assert (await client.receive_json())["error"]["code"] == "not_display"
+
+
+async def test_layout_editor_does_not_overwrite_other_changes(hass: HomeAssistant, hass_ws_client, display_sim) -> None:
+    """openHAB changed the layout while the editor was open: saving is refused, nothing is lost."""
+    entry = await setup_display(hass, display_sim)
+    await wait_for(lambda: get_display_sync(hass, entry.entry_id).layout is not None)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "wb_smarthome/display_get", "entry_id": entry.entry_id})
+    loaded = (await client.receive_json())["result"]
+    assert loaded["version"] == display_sim.display_layout["version"]
+
+    other = copy.deepcopy(display_sim.display_layout)  # openHAB adds a page
+    other["pages"].append({"id": "oh_page", "title": "openHAB", "widgets": []})
+    display_sim.display_layout = device_layout(other)
+
+    edited = copy.deepcopy(loaded["layout"])
+    edited["pages"][0]["title"] = "Edited"
+    await client.send_json_auto_id({"type": "wb_smarthome/display_save", "entry_id": entry.entry_id,
+                                    "layout": edited, "version": loaded["version"]})
+    response = await client.receive_json()
+    assert response["error"]["code"] == "layout_changed"
+    assert [p["id"] for p in display_sim.display_layout["pages"]][-1] == "oh_page", "the change of openHAB is kept"
+
+    # loaded again: saving works and starts from the layout with the page of openHAB
+    await client.send_json_auto_id({"type": "wb_smarthome/display_get", "entry_id": entry.entry_id})
+    loaded = (await client.receive_json())["result"]
+    assert loaded["layout"]["pages"][-1]["id"] == "oh_page"
+    edited = copy.deepcopy(loaded["layout"])
+    edited["pages"][0]["title"] = "Edited"
+    await client.send_json_auto_id({"type": "wb_smarthome/display_save", "entry_id": entry.entry_id,
+                                    "layout": edited, "version": loaded["version"]})
+    response = await client.receive_json()
+    assert response["success"], response
+    assert response["result"]["version"] == display_sim.display_layout["version"]
+    assert display_sim.display_layout["pages"][0]["title"] == "Edited"
+
+
+def test_texts_cut_to_the_bytes_of_the_device() -> None:
+    layout = normalize_layout({"pages": [{"id": "p", "title": "Ä" * 30, "widgets": [
+        {"id": "w", "type": "text", "label": "ü" * 25, "text": "€" * 30}]}]})
+    page = layout["pages"][0]
+    widget = page["widgets"][0]
+    assert page["title"] == "Ä" * 19 and len(page["title"].encode()) == 38
+    assert widget["label"] == "ü" * 19
+    assert widget["text"] == "€" * 21 and len(widget["text"].encode()) == 63
+    assert normalize_layout({"pages": [{"id": "p", "title": "Küche"}]})["pages"][0]["title"] == "Küche"

@@ -247,14 +247,41 @@ def generate_layout(hass: HomeAssistant, entity_ids: list[str], title: str, cloc
     return {"home": "home", "pages": pages}
 
 
+# Text lengths of the device in bytes (UTF-8); it cuts longer texts, possibly inside a character
+MAX_TITLE_BYTES = 39   # page title, widget label
+MAX_TEXT_BYTES = 63    # static text of a widget
+
+
+class LayoutChanged(LayoutError):
+    """The layout on the device changed since the editor read it (e.g. edited in openHAB)."""
+
+
+def clip_utf8(text: str, limit: int) -> str:
+    """@text cut to at most @limit bytes of UTF-8, at a character boundary."""
+    raw = text.encode()
+    return text if len(raw) <= limit else raw[:limit].decode("utf-8", "ignore")
+
+
 def normalize_layout(config: Any) -> Any:
     """``entity_id`` of a widget (short form on the configuration page and of earlier
-    versions) becomes its Home Assistant source."""
-    for widget in iter_widgets(config if isinstance(config, dict) else {}):
-        if isinstance(widget, dict) and "entity_id" in widget:
+    versions) becomes its Home Assistant source. Titles, labels and texts are cut to the
+    lengths of the device here, so the device does not cut them inside a character."""
+    if not isinstance(config, dict):
+        return config
+    for page in config.get("pages") or []:
+        if isinstance(page, dict) and isinstance(page.get("title"), str):
+            page["title"] = clip_utf8(page["title"], MAX_TITLE_BYTES)
+    for widget in iter_widgets(config):
+        if not isinstance(widget, dict):
+            continue
+        if "entity_id" in widget:
             entity_id = widget.pop("entity_id")
             source = widget.get("source") if isinstance(widget.get("source"), dict) else {}
             widget["source"] = {**source, SOURCE_HOMEASSISTANT: entity_id}
+        if isinstance(widget.get("label"), str):
+            widget["label"] = clip_utf8(widget["label"], MAX_TITLE_BYTES)
+        if isinstance(widget.get("text"), str):
+            widget["text"] = clip_utf8(widget["text"], MAX_TEXT_BYTES)
     return config
 
 
@@ -482,15 +509,30 @@ class DisplaySync:
         self.layout = stored
         self._index()
 
-    async def async_write_layout(self, layout: dict[str, Any]) -> None:
+    async def async_refresh(self) -> None:
+        """Read info and layout from the device again (layout editor: start from what it shows)."""
+        async with self._lock:
+            await self._read()
+
+    async def async_write_layout(self, layout: dict[str, Any], base_version: int | None = None) -> None:
         """Configuration page: store an edited layout on the device (with the sources of other
         systems kept). Raises LayoutError, RpcError (rejected) or WbSmarthomeError (not reachable).
         The device asks for the values of the new layout; it announces new entities (page
-        options) afterwards and the entry reloads."""
+        options) afterwards and the entry reloads.
+
+        @base_version: version of the layout the edit started from (layout editor). If the
+        device has another one now, LayoutChanged is raised and nothing is written, so changes
+        of other systems (openHAB) made in the meantime are not overwritten."""
         async with self._lock:
             if self.info is None:
                 self.info = await self.device.display_info()
-            if self.layout is None:
+            if base_version is not None:
+                self.layout = await self.device.get_display_layout() or None
+                self._index()
+                if (self.layout or {}).get("version", 0) != base_version:
+                    raise LayoutChanged("The layout on the device was changed in the meantime (e.g. in openHAB). "
+                                        "Discard your changes to load it again.")
+            elif self.layout is None:
                 self.layout = await self.device.get_display_layout() or None
             await self._write(layout)
 

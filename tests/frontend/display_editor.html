@@ -31,12 +31,12 @@ const hass = {
   async callWS(msg) {
     calls.push(JSON.parse(JSON.stringify(msg)));
     if (msg.type === "wb_smarthome/display_get") {
-      return { layout: stored, info: { max_grid: 8, width: 1280, height: 800, max_pages: 16, max_widgets_per_page: 24 },
+      return { layout: stored, version: 4711, info: { max_grid: 8, width: 1280, height: 800, max_pages: 16, max_widgets_per_page: 24 },
                widgets: CATALOG, actions: ["toggle", "press", "page"] };
     }
     if (msg.type === "wb_smarthome/display_save") {
       if (reject) throw { message: reject };
-      return { layout: msg.layout };
+      return { layout: msg.layout, version: 4712 };
     }
     throw { message: "unknown " + msg.type };
   },
@@ -111,6 +111,10 @@ try {
   // second page, light shows the entity in the properties
   $("#add-page").click();
   await tick();
+  // the device stores 39 bytes: 20 umlauts (40 bytes) are cut at a character boundary
+  setValue("#page-title", "Ä".repeat(20));
+  await tick();
+  check($("#page-title").value === "Ä".repeat(19), "title cut to 39 bytes: " + $("#page-title").value.length);
   setValue("#page-title", "Küche");
   await tick();
   check(root().querySelectorAll(".tab[data-page]").length === 2, "two pages");
@@ -127,7 +131,9 @@ try {
   } else {
     $("#save").click();
     await tick(100);
-    const saved = calls.filter((c) => c.type === "wb_smarthome/display_save").pop()?.layout;
+    const saveCall = calls.filter((c) => c.type === "wb_smarthome/display_save").pop();
+    const saved = saveCall?.layout;
+    check(saveCall?.version === 4711, "version of the loaded layout sent: " + saveCall?.version);
     const ws = Object.fromEntries(saved.pages.flatMap((p) => p.widgets).map((w) => [w.id, w]));
     check(saved.pages.length === 2 && saved.pages[1].title === "Küche", "pages saved");
     check(ws.desk.col === 1 && ws.desk.row === 0 && ws.desk.row_span === 2 && !ws.desk.col_span, "light moved and resized: " + JSON.stringify(ws.desk));
@@ -145,6 +151,14 @@ try {
     $("#save").click();
     await tick(100);
     check($(".error")?.textContent.includes("outside the 4x3 grid") && $(".dirty"), "error of the device shown");
+    check(calls.filter((c) => c.type === "wb_smarthome/display_save").pop()?.version === 4712, "version of the saved layout sent next");
+
+    // changed on the device in the meantime: explained in the language of the user
+    reject = null;
+    hass.callWS = async (msg) => { calls.push(msg); throw { code: "layout_changed", message: "changed" }; };
+    $("#save").click();
+    await tick(100);
+    check($(".error")?.textContent.includes("inzwischen geändert") && $(".dirty"), "conflict explained: " + ($(".error")?.textContent || "-"));
 
     // delete a widget (on the first page), back
     root().querySelector(".tab[data-page='0']").click();

@@ -7,6 +7,9 @@
 
 const SOURCE = "homeassistant";
 const ID_LEN = 23;
+// Text lengths of the device in bytes (UTF-8): page title and label, static text
+const TITLE_BYTES = 39;
+const TEXT_BYTES = 63;
 
 const TEXTS = {
   en: {
@@ -18,7 +21,8 @@ const TEXTS = {
     icon_hint: "mdi:… like in Home Assistant, empty: by type", action: "On tap", target_page: "Page",
     text: "Fixed text", text_hint: "empty: the value of the source", source: "Data source", one_entity: "One entity",
     per_field: "One entity per field", entity: "Entity", other_sources: "Other systems", delete: "Delete widget",
-    duplicate: "Duplicate", overlap: "The place is taken by another widget.", error: "Error: ",
+    duplicate: "Duplicate", overlap: "The place is taken by another widget.", outside: "Widgets would be outside the grid: move or shrink them first.",
+    changed: "The layout on the device was changed in the meantime (e.g. in openHAB). Discard your changes to load it again.", error: "Error: ",
     loading: "Loading the layout from the device…", controls: "Controls", no_action: "nothing", toggle: "toggle",
     press: "start (scene, script, button)", page: "open a page", position: "Position", size: "Size",
     max_widgets: "At most {0} widgets on a page.", max_pages: "At most {0} pages.",
@@ -35,7 +39,8 @@ const TEXTS = {
     icon_hint: "mdi:… wie in Home Assistant, leer: nach Typ", action: "Beim Antippen", target_page: "Seite",
     text: "Fester Text", text_hint: "leer: der Wert der Quelle", source: "Datenquelle", one_entity: "Eine Entität",
     per_field: "Eine Entität pro Feld", entity: "Entität", other_sources: "Andere Systeme", delete: "Widget löschen",
-    duplicate: "Duplizieren", overlap: "Der Platz ist von einem anderen Widget belegt.", error: "Fehler: ",
+    duplicate: "Duplizieren", overlap: "Der Platz ist von einem anderen Widget belegt.", outside: "Widgets lägen außerhalb des Rasters: zuerst verschieben oder verkleinern.",
+    changed: "Das Layout auf dem Gerät wurde inzwischen geändert (z. B. in openHAB). Änderungen verwerfen, um es neu zu laden.", error: "Fehler: ",
     loading: "Layout wird vom Gerät geladen…", controls: "Bedienung", no_action: "nichts", toggle: "umschalten",
     press: "starten (Szene, Skript, Taste)", page: "Seite öffnen", position: "Position", size: "Größe",
     max_widgets: "Höchstens {0} Widgets pro Seite.", max_pages: "Höchstens {0} Seiten.",
@@ -73,6 +78,18 @@ const CONTROL_NAMES = {
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+// @text cut to at most @limit bytes of UTF-8 (the device stores bytes), at a character boundary
+function clipBytes(text, limit) {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= limit) return text;
+  let out = "";
+  for (const ch of text) {
+    if (encoder.encode(out + ch).length > limit) break;
+    out += ch;
+  }
+  return out;
 }
 
 function clone(value) {
@@ -135,6 +152,7 @@ class WbDisplayEditor extends HTMLElement {
     try {
       const result = await this._hass.callWS({ type: "wb_smarthome/display_get", entry_id: this._entryId });
       this._layout = clone(result.layout?.pages ? result.layout : { pages: [{ id: "home", title: "", widgets: [] }] });
+      this._version = result.version ?? 0;
       this._catalog = result.widgets;
       this._actions = result.actions;
       this._info = result.info || {};
@@ -293,14 +311,16 @@ class WbDisplayEditor extends HTMLElement {
     this._message = this._t("saving");
     this._render();
     try {
-      const result = await this._hass.callWS({ type: "wb_smarthome/display_save", entry_id: this._entryId, layout: this._layout });
+      const result = await this._hass.callWS({ type: "wb_smarthome/display_save", entry_id: this._entryId,
+        layout: this._layout, version: this._version ?? 0 });
       this._layout = clone(result.layout);
+      this._version = result.version ?? 0;
       this._dirty = false;
       this._new.clear();
       this._message = this._t("saved");
     } catch (err) {
       this._message = "";
-      this._error = err.message || String(err);
+      this._error = err.code === "layout_changed" ? this._t("changed") : err.message || String(err);
     }
     this._render();
   }
@@ -446,12 +466,12 @@ class WbDisplayEditor extends HTMLElement {
     }));
     $("add-page").onclick = () => this._addPage();
     const page = this._current;
-    $("page-title").onchange = (e) => { page.title = e.target.value; this._changed(); };
+    $("page-title").onchange = (e) => { page.title = clipBytes(e.target.value, TITLE_BYTES); this._changed(); };
     const regrid = () => {
       const cols = Number($("cols").value), rows = Number($("rows").value);
       const outside = (page.widgets || []).some((w) => { const b = this._box(w); return b.col + b.cs > cols || b.row + b.rs > rows; });
       if (outside) {
-        this._error = this._t("overlap");
+        this._error = this._t("outside");
         this._render();
         return;
       }
@@ -500,14 +520,14 @@ class WbDisplayEditor extends HTMLElement {
       if (!w.label && typeof src !== "string") w.label = this._typeName(w.type);
       this._changed();
     };
-    $("label").onchange = (e) => { w.label = e.target.value; if (!w.label) delete w.label; this._changed(); };
+    $("label").onchange = (e) => { w.label = clipBytes(e.target.value, TITLE_BYTES); if (!w.label) delete w.label; this._changed(); };
     if ($("icon")) $("icon").onchange = (e) => {
       let icon = e.target.value.trim();
       if (icon && !icon.startsWith("mdi:")) icon = "mdi:" + icon;
       if (icon) w.icon = icon; else delete w.icon;
       this._changed();
     };
-    if ($("text")) $("text").onchange = (e) => { if (e.target.value) w.text = e.target.value; else delete w.text; this._changed(); };
+    if ($("text")) $("text").onchange = (e) => { if (e.target.value) w.text = clipBytes(e.target.value, TEXT_BYTES); else delete w.text; this._changed(); };
     if ($("action")) $("action").onchange = (e) => {
       if (e.target.value) w.action = e.target.value; else delete w.action;
       if (w.action === "page") w.target_page = w.target_page || this._pages[0].id; else delete w.target_page;
@@ -517,7 +537,7 @@ class WbDisplayEditor extends HTMLElement {
     if ($("entity")) $("entity").onchange = (e) => {
       const entity = e.target.value.trim();
       this._setSource(w, entity);
-      if (entity && !w.label) w.label = (this._hass?.states?.[entity]?.attributes?.friendly_name || "").slice(0, 39);
+      if (entity && !w.label) w.label = clipBytes(this._hass?.states?.[entity]?.attributes?.friendly_name || "", TITLE_BYTES);
       this._changed();
     };
     root.querySelectorAll("input[data-field]").forEach((input) => (input.onchange = () => {
