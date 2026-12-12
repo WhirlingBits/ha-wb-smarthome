@@ -140,7 +140,7 @@ async def test_install_sleeping_device_at_next_wake(hass: HomeAssistant, ha_url,
     try:
         result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: sim.port}
+            result["flow_id"], {CONF_HOST: f"127.0.0.1:{sim.port}"}
         )
         entry = result["result"]
         await hass.async_block_till_done()

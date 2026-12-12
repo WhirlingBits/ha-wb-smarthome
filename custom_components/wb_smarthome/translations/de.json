@@ -2,12 +2,16 @@
   "config": {
     "flow_title": "{name}",
     "step": {
-      "user": {
-        "description": "Adresse des Geräts eingeben. Das Token wird nur benötigt, wenn das Gerät eines verlangt. Batteriebetriebene Geräte müssen beim Hinzufügen wach sein (z. B. Taste drücken).",
+      "pick": {
+        "description": "Im Netzwerk gefundene Geräte. Batteriebetriebene Geräte erscheinen nur, solange sie wach sind (z. B. Taste drücken).",
         "data": {
-          "host": "Host",
-          "port": "Port",
-          "token": "Zugriffstoken"
+          "device": "Gerät"
+        }
+      },
+      "manual": {
+        "description": "IP-Adresse oder Hostname des Geräts eingeben (mit `:Port`, falls es nicht Port 80 verwendet). Batteriebetriebene Geräte müssen beim Hinzufügen wach sein (z. B. Taste drücken).",
+        "data": {
+          "host": "Host"
         }
       },
       "confirm": {
@@ -31,7 +35,8 @@
       "cannot_connect": "Verbindung fehlgeschlagen",
       "invalid_auth": "Ungültiges Token",
       "unsupported_api": "Das Gerät verwendet eine neuere Protokollversion. Aktualisiere die Integration.",
-      "unknown": "Unerwarteter Fehler"
+      "unknown": "Unerwarteter Fehler",
+      "invalid_host": "Hostname oder IP-Adresse eingeben, optional mit :Port."
     },
     "abort": {
       "already_configured": "Gerät ist bereits eingerichtet",
@@ -123,6 +128,13 @@
     "abort": {
       "not_loaded": "Das Gerät ist nicht geladen.",
       "no_device_settings": "Die Firmware dieses Geräts hat keine Einstellungen (Weboberfläche deaktiviert)."
+    }
+  },
+  "selector": {
+    "device": {
+      "options": {
+        "manual": "Adresse eingeben"
+      }
     }
   }
 }

@@ -16,6 +16,9 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
     ObjectSelector,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -37,11 +40,38 @@ from .lib.wb_smarthome import (
 
 from . import device_store
 from .const import CONF_FIRMWARE_HEADER, CONF_FIRMWARE_URL, CONF_HUB_TOKEN, DEFAULT_PORT, DOMAIN
+from .discovery import DiscoveredDevice, async_discover_devices
 from .display_sync import DisplaySync, check_config, generate_layout, get_display_sync, normalize_layout
 from .lib.wb_smarthome.display import SOURCE_HOMEASSISTANT, LayoutError, iter_widgets, source_refs
 from .hub_support import async_configure_hub
 
 _LOGGER = logging.getLogger(__name__)
+
+CONF_DEVICE = "device"
+MANUAL = "manual"
+
+
+def split_host_port(text: str) -> tuple[str, int] | None:
+    """"host", "host:port", "[ipv6]:port" or a bare IPv6 address; None if invalid."""
+    text = text.strip().removeprefix("http://").removeprefix("ws://").rstrip("/")
+    host, port = text, DEFAULT_PORT
+    if text.startswith("["):
+        end = text.find("]")
+        if end < 0:
+            return None
+        host, rest = text[1:end], text[end + 1 :]
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                return None
+            port = int(rest[1:])
+    elif text.count(":") == 1:
+        host, _, port_text = text.partition(":")
+        if not port_text.isdigit():
+            return None
+        port = int(port_text)
+    if not host or not 1 <= port <= 65535 or any(c.isspace() for c in host):
+        return None
+    return host, port
 
 
 class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -59,6 +89,7 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._port: int = DEFAULT_PORT
         self._name: str | None = None
         self._hub_token: str | None = None
+        self._discovered: list[DiscoveredDevice] = []
 
     async def _async_validate(self, host: str, port: int, token: str | None) -> DeviceInfo:
         """Connect once. A sleeping device is awake now (setup): configure its hub connection and
@@ -106,28 +137,65 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=info.name, data=data)
 
     # ------------------------------------------------------------------
-    # Manual
+    # Started by the user: pick a device found with mDNS, or enter its address
     # ------------------------------------------------------------------
+    async def _async_discover(self) -> list[DiscoveredDevice]:
+        configured = self._async_current_ids(include_ignore=False)
+        return [d for d in await async_discover_devices(self.hass) if d.id not in configured]
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        self._discovered = await self._async_discover()
+        if not self._discovered:
+            return await self.async_step_manual()
+        return await self.async_step_pick()
+
+    async def async_step_pick(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            host, port = user_input[CONF_HOST].strip(), user_input[CONF_PORT]
-            token = user_input.get(CONF_TOKEN) or None
-            info = await self._async_try(host, port, token, errors)
+            choice = user_input[CONF_DEVICE]
+            device = next((d for d in self._discovered if d.id == choice), None)
+            if device is None:
+                return await self.async_step_manual()
+            self._host, self._port, self._name = device.host, device.port, device.name
+            await self.async_set_unique_id(device.id, raise_on_progress=False)
+            self._abort_if_unique_id_configured(updates={CONF_HOST: device.host, CONF_PORT: device.port})
+            if device.auth:
+                return await self.async_step_auth()
+            info = await self._async_try(device.host, device.port, None, errors)
             if info is not None:
-                await self.async_set_unique_id(info.id)
-                self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
-                return self._create(info, host, port, token)
+                return self._create(info, device.host, device.port, None)
+            if errors.get("base") == "invalid_auth":
+                return await self.async_step_auth()
+        options = [SelectOptionDict(value=d.id, label=f"{d.name} ({d.host})") for d in self._discovered]
+        options.append(SelectOptionDict(value=MANUAL, label=MANUAL))
         schema = vol.Schema(
             {
-                vol.Required(CONF_HOST, default=(user_input or {}).get(CONF_HOST, "")): str,
-                vol.Required(CONF_PORT, default=(user_input or {}).get(CONF_PORT, DEFAULT_PORT)): vol.All(
-                    vol.Coerce(int), vol.Range(min=1, max=65535)
-                ),
-                vol.Optional(CONF_TOKEN): str,
+                vol.Required(CONF_DEVICE, default=self._discovered[0].id): SelectSelector(
+                    SelectSelectorConfig(options=options, translation_key=CONF_DEVICE)
+                )
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="pick", data_schema=schema, errors=errors)
+
+    async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Only the address: port 80 unless given as host:port, a token only if the device asks."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            address = split_host_port(user_input[CONF_HOST])
+            if address is None:
+                errors[CONF_HOST] = "invalid_host"
+            else:
+                host, port = address
+                info = await self._async_try(host, port, None, errors)
+                if info is not None:
+                    await self.async_set_unique_id(info.id, raise_on_progress=False)
+                    self._abort_if_unique_id_configured(updates={CONF_HOST: host, CONF_PORT: port})
+                    return self._create(info, host, port, None)
+                if errors.get("base") == "invalid_auth":
+                    self._host, self._port = host, port
+                    return await self.async_step_auth()
+        schema = vol.Schema({vol.Required(CONF_HOST, default=(user_input or {}).get(CONF_HOST, "")): str})
+        return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
 
     # ------------------------------------------------------------------
     # mDNS
@@ -183,6 +251,9 @@ class WbSmarthomeConfigFlow(ConfigFlow, domain=DOMAIN):
             token = user_input[CONF_TOKEN]
             info = await self._async_try(self._host, self._port, token, errors)
             if info is not None:
+                if self.unique_id is None:  # address entered by the user
+                    await self.async_set_unique_id(info.id, raise_on_progress=False)
+                    self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
                 return self._create(info, self._host, self._port, token)
         return self.async_show_form(
             step_id="auth",

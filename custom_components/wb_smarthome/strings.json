@@ -2,12 +2,16 @@
   "config": {
     "flow_title": "{name}",
     "step": {
-      "user": {
-        "description": "Enter the address of the device. The token is only needed if the device requires one. Battery powered devices must be awake (e.g. press their button) while you add them.",
+      "pick": {
+        "description": "Devices found in the network. Battery powered devices only appear while they are awake (e.g. press their button).",
         "data": {
-          "host": "[%key:common::config_flow::data::host%]",
-          "port": "[%key:common::config_flow::data::port%]",
-          "token": "[%key:common::config_flow::data::access_token%]"
+          "device": "Device"
+        }
+      },
+      "manual": {
+        "description": "Enter the IP address or host name of the device (add `:port` if it does not use port 80). Battery powered devices must be awake (e.g. press their button) while you add them.",
+        "data": {
+          "host": "[%key:common::config_flow::data::host%]"
         }
       },
       "confirm": {
@@ -31,7 +35,8 @@
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "unsupported_api": "The device uses a newer protocol version. Update the integration.",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
+      "unknown": "[%key:common::config_flow::error::unknown%]",
+      "invalid_host": "Enter a host name or IP address, optionally with :port."
     },
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
@@ -123,6 +128,13 @@
     "abort": {
       "not_loaded": "The device is not loaded.",
       "no_device_settings": "The firmware of this device has no settings (web UI disabled)."
+    }
+  },
+  "selector": {
+    "device": {
+      "options": {
+        "manual": "Enter an address"
+      }
     }
   }
 }

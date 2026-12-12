@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
@@ -18,6 +19,13 @@ pytest_plugins = "pytest_homeassistant_custom_component"
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_mdns_search():
+    """The user flow searches the network with mDNS: not in tests (see the fixture discovered)."""
+    with patch("custom_components.wb_smarthome.config_flow.async_discover_devices", AsyncMock(return_value=[])):
+        yield
 
 
 @pytest.fixture

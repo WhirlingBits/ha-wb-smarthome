@@ -41,7 +41,7 @@ async def sleeper(socket_enabled):
 async def add_sleeping_device(hass: HomeAssistant, sim: Simulator):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: sim.port}
+        result["flow_id"], {CONF_HOST: f"127.0.0.1:{sim.port}"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
