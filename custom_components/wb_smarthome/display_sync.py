@@ -89,6 +89,55 @@ NUMBER_FIELDS = {"brightness", "current", "target", "temperature", "humidity", "
                  "battery", "power"}
 #: Fields that are on/off
 BOOL_FIELDS = {"charging", "plugged"}
+#: Light colour modes with a colour (else only brightness or white)
+COLOR_MODES = {"hs", "rgb", "rgbw", "rgbww", "xy"}
+#: Icons when an entity has none of its own (the device shows the icons of its font, mdi:...)
+DEVICE_CLASS_ICONS = {
+    "temperature": "mdi:thermometer", "humidity": "mdi:water-percent", "power": "mdi:flash",
+    "energy": "mdi:lightning-bolt", "carbon_dioxide": "mdi:molecule-co2", "battery": "mdi:battery",
+    "motion": "mdi:motion-sensor", "occupancy": "mdi:motion-sensor", "door": "mdi:door", "window": "mdi:window-open",
+    "garage_door": "mdi:garage", "garage": "mdi:garage", "moisture": "mdi:water", "smoke": "mdi:smoke-detector",
+    "illuminance": "mdi:weather-sunny", "pressure": "mdi:gauge", "opening": "mdi:door-open", "lock": "mdi:lock",
+    "plug": "mdi:power-plug", "outlet": "mdi:power-socket-de", "gas": "mdi:gas-cylinder", "shutter": "mdi:window-shutter",
+    "blind": "mdi:blinds", "curtain": "mdi:curtains", "gate": "mdi:gate", "tv": "mdi:television", "speaker": "mdi:speaker",
+}
+DOMAIN_ICONS = {
+    "light": "mdi:lightbulb", "switch": "mdi:toggle-switch", "input_boolean": "mdi:toggle-switch", "fan": "mdi:fan",
+    "scene": "mdi:palette", "script": "mdi:script-text", "automation": "mdi:robot", "button": "mdi:gesture-tap-button",
+    "input_button": "mdi:gesture-tap-button", "lock": "mdi:lock", "vacuum": "mdi:robot-vacuum",
+    "person": "mdi:account", "device_tracker": "mdi:account", "sun": "mdi:weather-sunny", "camera": "mdi:cctv",
+    "alarm_control_panel": "mdi:shield-home", "water_heater": "mdi:water-boiler", "cover": "mdi:window-shutter",
+    "climate": "mdi:thermostat", "media_player": "mdi:speaker", "weather": "mdi:weather-partly-cloudy",
+    "calendar": "mdi:calendar", "timer": "mdi:timer-outline", "counter": "mdi:counter",
+}
+
+
+def entity_icon(hass: HomeAssistant, state: State | None, fallback: bool = True) -> str | None:
+    """mdi icon of an entity: its own (attribute or registry), else one for its device class or domain."""
+    if state is None:
+        return None
+    icon = state.attributes.get("icon")
+    if not icon:
+        entry = er.async_get(hass).async_get(state.entity_id)
+        icon = entry.icon if entry else None
+    if not icon and fallback:
+        icon = DEVICE_CLASS_ICONS.get(state.attributes.get("device_class") or "") or DOMAIN_ICONS.get(state.domain)
+    return icon if isinstance(icon, str) and icon.startswith("mdi:") else None
+
+
+def _hex(rgb: Any) -> str | None:
+    if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
+        return "#%02x%02x%02x" % tuple(max(0, min(255, int(c))) for c in rgb)
+    return None
+
+
+def _rgb(hex_color: Any) -> list[int] | None:
+    if isinstance(hex_color, str) and len(hex_color) == 7 and hex_color[0] == "#":
+        try:
+            return [int(hex_color[i:i + 2], 16) for i in (1, 3, 5)]
+        except ValueError:
+            return None
+    return None
 
 
 def get_display_sync(hass: HomeAssistant, entry_id: str) -> DisplaySync | None:
@@ -146,6 +195,9 @@ def _widget_for(hass: HomeAssistant, entity_id: str, widget_id: str) -> dict[str
         widget["type"] = "energy"
     elif domain in PRESS_SERVICES:
         widget.update(type="button", action="press")
+        icon = entity_icon(hass, state) or DOMAIN_ICONS.get(domain)  # buttons get no values: icon in the layout
+        if icon:
+            widget["icon"] = icon
     elif domain in SENSOR_DOMAINS:
         widget["type"] = "sensor"
     else:
@@ -277,12 +329,19 @@ def _entity_fields(hass: HomeAssistant, widget_type: str, state: State) -> dict[
     """The fields of @widget_type from one entity (state and attributes)."""
     a = state.attributes
     if widget_type == "light":
-        return {"state": state.state, "brightness": _brightness(state)}
+        fields: dict[str, Any] = {"state": state.state, "brightness": _brightness(state)}
+        if COLOR_MODES & set(a.get("supported_color_modes") or ()):
+            fields["color"] = _hex(a.get("rgb_color")) or "#ffffff"  # off: no rgb_color
+        return fields
     if widget_type == "switch":
         return {"state": state.state}
     if widget_type == "thermostat":
+        modes = a.get("hvac_modes") if state.domain == "climate" else None
         return {"current": _number(a.get("current_temperature")), "target": _number(a.get("temperature")),
-                "mode": state.state, "action": a.get("hvac_action")}
+                "mode": state.state, "action": a.get("hvac_action"),
+                "min": _number(a.get("min_temp")), "max": _number(a.get("max_temp")),
+                "step": _number(a.get("target_temp_step")),
+                "modes": ",".join(str(m) for m in modes) if isinstance(modes, list) and modes else None}
     if widget_type == "climate":
         if state.domain == "climate":
             return {"temperature": _number(a.get("current_temperature")), "humidity": _number(a.get("current_humidity"))}
@@ -486,7 +545,11 @@ class DisplaySync:
         main, field_refs = source_refs(widget, SOURCE_HOMEASSISTANT)
         main_state = self.hass.states.get(main) if main else None
         if wtype in ("tile", "sensor", "text", "button"):
-            return {"widget": widget_id, **format_value(self.hass, main_state)}
+            value: dict[str, Any] = {"widget": widget_id, **format_value(self.hass, main_state)}
+            icon = entity_icon(self.hass, main_state)
+            if icon:
+                value["icon"] = icon
+            return value
 
         fields: dict[str, Any] = {}
         if main_state is not None and main_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -501,10 +564,18 @@ class DisplaySync:
             fields[field] = _field_value(self.hass, field, state)
             if field == widget_fields(wtype)[0]:
                 unit_state = state
+            if state is not None and wtype == "thermostat":
+                if field == "mode" and isinstance(state.attributes.get("options"), list):  # select, input_select
+                    fields.setdefault("modes", ",".join(str(o) for o in state.attributes["options"]))
+                if field == "target" and state.domain in ("number", "input_number"):  # its limits
+                    for key, attr in (("min", "min"), ("max", "max"), ("step", "step")):
+                        fields.setdefault(key, _number(state.attributes.get(attr)))
         first = widget_fields(wtype)[0]
         if fields.get(first) is None:
             fields[first] = NO_VALUE if first in fields else None
-        return value_entry(widget, fields, unit=_unit(self.hass, wtype, unit_state))
+        # only an icon of its own: otherwise the device shows the one of the type and state
+        return value_entry(widget, fields, unit=_unit(self.hass, wtype, unit_state),
+                           icon=entity_icon(self.hass, main_state or unit_state, fallback=False))
 
     async def _forecast(self, state: State) -> dict[str, str]:
         """day1..day3 of a weather entity, from weather.get_forecasts (cached)."""
@@ -555,8 +626,9 @@ class DisplaySync:
     @callback
     def _on_action(self, params: dict[str, Any]) -> None:
         widget_id, action, value = params.get("widget"), params.get("action"), params.get("value")
+        option = params.get("option") if isinstance(params.get("option"), str) else None
         widget = self._widgets.get(widget_id) if isinstance(widget_id, str) else None
-        call = self._service_for(widget, action, value) if widget else None
+        call = self._service_for(widget, action, value, option) if widget else None
         if call is None:
             _LOGGER.debug("%s: ignoring %s on widget %s", self.device.host, action, widget_id)
             return
@@ -570,7 +642,8 @@ class DisplaySync:
         except HomeAssistantError as err:
             _LOGGER.warning("%s: %s.%s failed: %s", self.device.host, domain, service, err)
 
-    def _service_for(self, widget: dict[str, Any], action: Any, value: Any) -> tuple[str, str, dict[str, Any]] | None:
+    def _service_for(self, widget: dict[str, Any], action: Any, value: Any,
+                     option: str | None = None) -> tuple[str, str, dict[str, Any]] | None:
         """The service for @action on @widget, or None if the widget does not have it."""
         wtype = widget.get("type", "")
         allowed = WIDGETS.get(wtype, {}).get("controls") or ((widget.get("action"),) if widget.get("action") else ())
@@ -600,7 +673,31 @@ class DisplaySync:
                     return domain, "set_value", {ATTR_ENTITY_ID: entity, "value": number}
                 service_domain = "water_heater" if domain == "water_heater" else "climate"
                 return service_domain, "set_temperature", {ATTR_ENTITY_ID: entity, "temperature": number}
+            percent = max(0, min(100, round(number)))
+            if wtype == "cover":
+                entity = fields.get("position") or target
+                if entity and entity.split(".", 1)[0] in ("number", "input_number"):
+                    return entity.split(".", 1)[0], "set_value", {ATTR_ENTITY_ID: entity, "value": percent}
+                return ("cover", "set_cover_position", {ATTR_ENTITY_ID: entity, "position": percent}) if entity else None
+            if wtype == "media":
+                entity = fields.get("volume") or target
+                if entity and entity.split(".", 1)[0] in ("number", "input_number"):
+                    return entity.split(".", 1)[0], "set_value", {ATTR_ENTITY_ID: entity, "value": percent}
+                return ("media_player", "volume_set",
+                        {ATTR_ENTITY_ID: entity, "volume_level": percent / 100}) if entity else None
             return None
+        if action == "mode" and option:
+            entity = fields.get("mode") or main
+            if not entity:
+                return None
+            domain = entity.split(".", 1)[0]
+            if domain in ("select", "input_select"):
+                return domain, "select_option", {ATTR_ENTITY_ID: entity, "option": option}
+            return "climate", "set_hvac_mode", {ATTR_ENTITY_ID: entity, "hvac_mode": option}
+        if action == "color" and wtype == "light":
+            rgb = _rgb(option)
+            entity = fields.get("color") or target
+            return ("light", "turn_on", {ATTR_ENTITY_ID: entity, "rgb_color": rgb}) if rgb and entity else None
         cover = {"up": "open_cover", "down": "close_cover", "stop": "stop_cover"}
         if action in cover and target:
             return "cover", cover[action], {ATTR_ENTITY_ID: target}

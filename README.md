@@ -29,8 +29,15 @@ that load brand images of custom integrations (tested with 2026.8; 2026.2 does n
 ## Displays (Tegulo)
 
 For devices with a display ([Tegulo](https://gitlab.whirlingbits.de/whirlingbits/tegulo-firmware), methods
-`Display.*`) the configuration page has a page **Display**. The layout is **stored on the device**, with the data
-source of each widget; Home Assistant keeps no copy:
+`Display.*`) the layout is **stored on the device**, with the data source of each widget; Home Assistant keeps no
+copy. It can be edited in three ways:
+
+- **Layout editor** (overview page *WB Smarthome* → *Edit layout* at the display): the pages as a grid, add a widget
+  by clicking a free cell, move and resize widgets by dragging, pick type, label, icon (`mdi:...`), action and the
+  entity, or one entity per field (e.g. temperature and humidity from two sensors). *Save* stores it on the device
+  after the same checks as the device does; the sources of openHAB stay as they are.
+
+The configuration page of the device has a page **Display** with two more ways:
 
 - **Choose entities:** a clock and one widget per entity, 12 per page (4 × 3): lights (`light`, brightness),
   switches (`switch`), climate entities (`thermostat` with −/+), covers (`cover`, up/stop/down), weather (`weather`,
@@ -67,7 +74,11 @@ On every connect Home Assistant reads the layout from the device. **The device a
 connect, when another page is shown and every minute. Home Assistant answers with the values of its sources (one
 entity: state and attributes, e.g. `current_temperature`, `hvac_action`, `current_position`, `media_title`; the
 forecast of a weather entity through `weather.get_forecasts`, at most every 30 minutes) and sends the changes of
-the shown page until the next request. Taps and controls run what fits the widget: `toggle`:
+the shown page until the next request. Icons: the entity's own (attribute or registry), else one for its device class or domain. Thermostats get
+`min_temp`, `max_temp`, `target_temp_step` and `hvac_modes`, lights with a colour their `rgb_color`. Taps and
+controls run what fits the widget: mode: `climate.set_hvac_mode` (or `select_option` for a field entity); colour:
+`light.turn_on` with `rgb_color`; position: `cover.set_cover_position`; volume: `media_player.volume_set`;
+`toggle`:
 `homeassistant.toggle`; `press`: `scene.turn_on`, `script.turn_on`, `button.press`, `input_button.press`,
 `automation.trigger`, otherwise `homeassistant.turn_on`; brightness: `light.turn_on`; target temperature:
 `climate.set_temperature` (or `number`/`input_number.set_value` for a field entity); covers: `cover.open_cover`,

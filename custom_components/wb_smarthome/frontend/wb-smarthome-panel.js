@@ -1,5 +1,8 @@
 // WB Smarthome: overview of all devices of the integration (sidebar page).
 // Plain web component, styled with the theme variables of Home Assistant.
+// Displays (Tegulo) get a layout editor (wb-display-editor.js) as a second view.
+
+import "./wb-display-editor.js";
 
 const TEXTS = {
   en: {
@@ -8,7 +11,7 @@ const TEXTS = {
     battery: "Battery", firmware: "Firmware", address: "Address", wakeup: "Wake-up", always_on: "always on",
     last_seen: "Last seen", hub: "Hub connection", yes: "yes", no: "no", queued: "Waiting for the next wake-up",
     discard: "Discard", web_ui: "Web UI", device_page: "Device", status: "Status", restart: "Restart",
-    reload: "Reload", settings: "Settings", confirm_restart: "Restart {0}?", uptime: "Uptime", heap: "Free heap", wifi: "Wi-Fi",
+    reload: "Reload", settings: "Settings", layout: "Edit layout", confirm_restart: "Restart {0}?", uptime: "Uptime", heap: "Free heap", wifi: "Wi-Fi",
     reset: "Last reset", entities: "Entities", never: "never", ago: "{0} ago", error: "Error: ",
     restart_sleeping: "Asleep: restart is possible while the device is awake",
     update: "Firmware update", update_available: "{0} available", update_queued: "at the next wake-up",
@@ -20,7 +23,7 @@ const TEXTS = {
     battery: "Batterie", firmware: "Firmware", address: "Adresse", wakeup: "Aufwachen", always_on: "immer an",
     last_seen: "Zuletzt gesehen", hub: "Hub-Verbindung", yes: "ja", no: "nein", queued: "Wartet auf das nächste Aufwachen",
     discard: "Verwerfen", web_ui: "Weboberfläche", device_page: "Gerät", status: "Status", restart: "Neu starten",
-    reload: "Neu laden", settings: "Einstellungen", confirm_restart: "{0} neu starten?", uptime: "Laufzeit", heap: "Freier Speicher", wifi: "WLAN",
+    reload: "Neu laden", settings: "Einstellungen", layout: "Layout bearbeiten", confirm_restart: "{0} neu starten?", uptime: "Laufzeit", heap: "Freier Speicher", wifi: "WLAN",
     reset: "Letzter Reset", entities: "Entities", never: "nie", ago: "vor {0}", error: "Fehler: ",
     restart_sleeping: "Schläft: Neustart ist möglich, solange das Gerät wach ist",
     update: "Firmware-Update", update_available: "{0} verfügbar", update_queued: "beim nächsten Aufwachen",
@@ -56,6 +59,9 @@ class WbSmarthomePanel extends HTMLElement {
     if (this._menu) {
       this._menu.hass = hass;
     }
+    if (this._editor) {
+      this._editor.hass = hass;
+    }
     if (first) {
       this._render();
       this._refresh();
@@ -68,7 +74,22 @@ class WbSmarthomePanel extends HTMLElement {
   }
 
   connectedCallback() {
-    this._timer = setInterval(() => this._refresh(), 5000);
+    this._timer = setInterval(() => { if (!this._editor) this._refresh(); }, 5000);
+  }
+
+  _openEditor(entryId, name) {
+    const editor = document.createElement("wb-display-editor");
+    editor.hass = this._hass;
+    editor.entryId = entryId;
+    editor.name = name;
+    editor.addEventListener("close", () => {
+      this._editor = null;
+      this._render();
+      this._refresh();
+    });
+    this._editor = editor;
+    this._menu = null;
+    this.shadowRoot.replaceChildren(editor);
   }
 
   disconnectedCallback() {
@@ -223,6 +244,7 @@ class WbSmarthomePanel extends HTMLElement {
           <button data-act="status" data-entry="${d.entry_id}" ${canTalk ? "" : "disabled"}>${esc(this._t("status"))}</button>
           <button data-act="restart" data-entry="${d.entry_id}" data-name="${esc(d.name || d.title)}" ${canTalk ? "" : "disabled"}
             title="${canTalk ? "" : esc(this._t("restart_sleeping"))}">${esc(this._t("restart"))}</button>
+          ${d.display ? `<button data-act="layout" data-entry="${d.entry_id}" data-name="${esc(d.name || d.title)}">${esc(this._t("layout"))}</button>` : ""}
           <button data-act="settings" data-entry="${d.entry_id}">${esc(this._t("settings"))}</button>
           <button data-act="reload" data-entry="${d.entry_id}">${esc(this._t("reload"))}</button>
         </div></div>`;
@@ -235,6 +257,7 @@ class WbSmarthomePanel extends HTMLElement {
         case "restart": if (confirm(this._t("confirm_restart", b.dataset.name))) this._action("wb_smarthome/reboot", entry); break;
         case "reload": this._action("wb_smarthome/reload", entry); break;
         case "settings": this._navigate(`/config/integrations/integration/wb_smarthome#config_entry=${entry}`); break;
+        case "layout": this._openEditor(entry, b.dataset.name); break;
         case "clear": this._action("wb_smarthome/clear_queue", entry); break;
       }
     }));

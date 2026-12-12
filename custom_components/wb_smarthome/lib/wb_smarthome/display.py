@@ -11,7 +11,7 @@ The device asks for values: it sends the notification ``Display.Request``
 a page is shown and regularly. Clients answer with ``Display.SetValues`` for the
 requested widgets of their own sources and send the changes of the ``watch``
 widgets until the next request. Taps and controls arrive as ``Display.Action``
-(``{"widget", "action", "value"?}``). Clients write the layout only when it is
+(``{"widget", "action", "value"?, "option"?}``; ``option`` for ``mode`` and ``color``). Clients write the layout only when it is
 edited, keeping the sources of the other systems (:func:`merge_sources`).
 Specification: docs/display-api.md of the tegulo-firmware repository. The rules here are the same as in the
 firmware (ui/core/tg_model.c), so a layout that passes :func:`validate_layout`
@@ -49,7 +49,8 @@ MAX_SOURCE_LEN = 63
 #: Bytes for the sources of all widgets (compact JSON + 1 each), Display.GetInfo "source_pool"
 SOURCE_POOL = 32768
 MAX_ENERGY_WIDGETS = 8
-MAX_ATTR_LEN = 31
+MAX_ATTR_LEN = 47
+MAX_ICON_LEN = 31
 #: Defaults of the firmware (Display.GetInfo "request_interval_s", "value_max_age_s")
 REQUEST_INTERVAL_S = 60
 VALUE_MAX_AGE_S = 180
@@ -67,21 +68,22 @@ WIDGETS: dict[str, dict[str, tuple[str, ...]]] = {
     "sensor": {"fields": ("state",), "controls": ()},
     "text": {"fields": ("state",), "controls": ()},
     "button": {"fields": (), "controls": ()},
-    "light": {"fields": ("state", "brightness"), "controls": ("toggle", "set")},
+    "light": {"fields": ("state", "brightness", "color"), "controls": ("toggle", "set", "color")},
     "switch": {"fields": ("state",), "controls": ("toggle",)},
-    "thermostat": {"fields": ("current", "target", "mode", "action"), "controls": ("set",)},
+    "thermostat": {"fields": ("current", "target", "mode", "action", "min", "max", "step", "modes"),
+                   "controls": ("set", "mode")},
     "climate": {"fields": ("temperature", "humidity", "co2"), "controls": ()},
-    "cover": {"fields": ("state", "position"), "controls": ("up", "stop", "down")},
+    "cover": {"fields": ("state", "position"), "controls": ("up", "stop", "down", "set")},
     "weather": {"fields": ("condition", "temperature", "humidity", "wind", "day1", "day2", "day3"), "controls": ()},
     "energy": {"fields": ("power", "today"), "controls": ()},
-    "media": {"fields": ("state", "title", "artist", "volume"), "controls": ("previous", "play_pause", "next")},
+    "media": {"fields": ("state", "title", "artist", "volume"), "controls": ("previous", "play_pause", "next", "set")},
     "car": {"fields": ("battery", "range", "charging", "plugged", "location"), "controls": ()},
 }
 WIDGET_TYPES = tuple(WIDGETS)
 #: Actions of a layout ("action" of a widget without own controls)
 ACTIONS = ("toggle", "press", "page")
 #: Controls of the predefined widgets (Display.Action)
-CONTROL_ACTIONS = ("set", "up", "down", "stop", "play_pause", "next", "previous")
+CONTROL_ACTIONS = ("set", "up", "down", "stop", "play_pause", "next", "previous", "mode", "color")
 #: Actions the client executes (``page`` is handled on the device)
 CLIENT_ACTIONS = ("toggle", "press", *CONTROL_ACTIONS)
 
@@ -89,7 +91,7 @@ _ID = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_ID_LEN)
 
 #: Keys of a widget that the device knows; everything else is removed by :func:`device_layout`.
 _WIDGET_KEYS = ("id", "type", "label", "col", "row", "col_span", "row_span", "action", "target_page", "text",
-                "source")
+                "icon", "source")
 _SYSTEM = re.compile(r"^[a-z0-9_]{1,%d}$" % MAX_SYSTEM_LEN)
 _PAGE_KEYS = ("id", "title", "nav", "grid")
 
@@ -200,6 +202,9 @@ def validate_layout(layout: Any, info: dict[str, Any] | None = None) -> None:
             if action is not None and action not in ACTIONS:
                 raise LayoutError(f"widget '{wid}': unknown action '{action}'")
             wtype = widget["type"]
+            icon = widget.get("icon")
+            if icon is not None and (not isinstance(icon, str) or len(icon.encode()) > MAX_ICON_LEN):
+                raise LayoutError(f"widget '{wid}': icon must be text of at most {MAX_ICON_LEN} characters (mdi:...)")
             if action is not None and WIDGETS[wtype]["controls"]:
                 raise LayoutError(f"widget '{wid}': a {wtype} has its own controls, no action")
             if wtype == "energy":
@@ -269,7 +274,7 @@ def widget_fields(widget_type: str) -> tuple[str, ...]:
 
 
 def value_entry(widget: dict[str, Any], fields: dict[str, Any], unit: str | None = None,
-                series: list[float] | None = None) -> dict[str, Any]:
+                series: list[float] | None = None, icon: str | None = None) -> dict[str, Any]:
     """An entry of Display.SetValues from values per field of @widget's type: the first
     field becomes ``state``, the others ``attrs`` (None removes one). Texts are clipped."""
     names = widget_fields(widget.get("type", ""))
@@ -285,6 +290,8 @@ def value_entry(widget: dict[str, Any], fields: dict[str, Any], unit: str | None
         entry["attrs"] = attrs
     if unit:
         entry["unit"] = unit
+    if icon:
+        entry["icon"] = icon[:MAX_ICON_LEN]
     if series is not None:
         entry["series"] = series
     return entry

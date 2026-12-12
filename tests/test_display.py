@@ -309,9 +309,12 @@ WIDGETS_LAYOUT = {
 async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     display_sim.display_layout = device_layout(copy.deepcopy(WIDGETS_LAYOUT))
     hass.config.language = "de"
-    hass.states.async_set("light.ceiling", "on", {"brightness": 128})
+    hass.states.async_set("light.ceiling", "on", {"brightness": 128, "supported_color_modes": ["hs"],
+                                                  "rgb_color": [255, 149, 0]})
     hass.states.async_set("climate.living", "heat", {"current_temperature": 20.5, "temperature": 21,
-                                                     "hvac_action": "heating"})
+                                                     "hvac_action": "heating", "hvac_modes": ["off", "heat", "auto"],
+                                                     "min_temp": 7, "max_temp": 30, "target_temp_step": 0.5,
+                                                     "icon": "mdi:radiator"})
     hass.states.async_set("cover.living", "open", {"current_position": 60})
     hass.states.async_set("media_player.living", "playing", {"media_title": "Clair de Lune",
                                                              "media_artist": "Debussy", "volume_level": 0.35})
@@ -326,7 +329,7 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     hass.states.async_set("weather.home", "rainy", {"temperature": 8.5, "humidity": 71, "wind_speed": 14,
                                                     "wind_speed_unit": "km/h"})
     hass.states.async_set("sensor.boiler_t", "48")
-    hass.states.async_set("input_number.boiler_set", "55")
+    hass.states.async_set("input_number.boiler_set", "55", {"min": 40, "max": 70, "step": 1})
     forecasts = async_mock_service(hass, "weather", "get_forecasts", supports_response=SupportsResponse.ONLY,
                                    response={"weather.home": {"forecast": [
                                        {"datetime": "2026-11-23T11:00:00+00:00", "condition": "sunny",
@@ -335,9 +338,9 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     await wait_for(lambda: "boiler" in display_sim.display_values)
     values = display_sim.display_values
 
-    assert values["ceiling"] == {"state": "on", "attrs": {"brightness": 50}}
-    assert values["heating"] == {"state": "20.5", "unit": "°C",
-                                 "attrs": {"target": 21, "mode": "heat", "action": "heating"}}
+    assert values["ceiling"] == {"state": "on", "attrs": {"brightness": 50, "color": "#ff9500"}}
+    assert values["heating"] == {"state": "20.5", "unit": "°C", "icon": "mdi:radiator", "attrs": {
+        "target": 21, "mode": "heat", "action": "heating", "min": 7, "max": 30, "step": 0.5, "modes": "off,heat,auto"}}
     assert values["blind"] == {"state": "open", "attrs": {"position": 60}}
     assert values["music"] == {"state": "playing", "attrs": {"title": "Clair de Lune", "artist": "Debussy",
                                                              "volume": 35}}
@@ -347,7 +350,8 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
                              "attrs": {"range": "412 km", "charging": True, "location": "Zuhause"}}
     assert values["weather"] == {"state": "rainy", "unit": "°C", "attrs": {
         "temperature": 8.5, "humidity": 71, "wind": "14 km/h", "day1": "Mo|sunny|10|2"}}
-    assert values["boiler"] == {"state": "48", "unit": "°C", "attrs": {"target": 55}}  # unit of Home Assistant
+    assert values["boiler"] == {"state": "48", "unit": "°C",  # unit of Home Assistant, limits of the number
+                                "attrs": {"target": 55, "min": 40, "max": 70, "step": 1}}
     assert len(forecasts) == 1
 
     # a change of one field entity: only that widget, the forecast from the cache
@@ -356,8 +360,8 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     await display_sim.request("refresh")
     await wait_for(lambda: len(calls(display_sim, "Display.SetValues")) >= 3)
     assert len(forecasts) == 1
-    hass.states.async_set("light.ceiling", "off")
-    await wait_for(lambda: values["ceiling"] == {"state": "off", "attrs": {}})
+    hass.states.async_set("light.ceiling", "off", {"supported_color_modes": ["hs"]})
+    await wait_for(lambda: values["ceiling"] == {"state": "off", "attrs": {"color": "#ffffff"}})
 
     # controls run the service that fits the widget
     turn_on = async_mock_service(hass, "light", "turn_on")
@@ -372,7 +376,19 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     await display_sim.control("boiler", "set", 56)
     await display_sim.control("blind", "down")
     await display_sim.control("music", "play_pause")
-    await wait_for(lambda: play_pause and close and set_value and set_temperature and turn_on and toggle)
+    hvac_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    position = async_mock_service(hass, "cover", "set_cover_position")
+    volume = async_mock_service(hass, "media_player", "volume_set")
+    await display_sim.control("heating", "mode", option="auto")
+    await display_sim.control("ceiling", "color", option="#ff3b30")
+    await display_sim.control("blind", "set", 25)
+    await display_sim.control("music", "set", 80)
+    await wait_for(lambda: play_pause and close and set_value and set_temperature and len(turn_on) == 2 and toggle
+                   and hvac_mode and position and volume)
+    assert hvac_mode[0].data == {"entity_id": "climate.living", "hvac_mode": "auto"}
+    assert turn_on[1].data == {"entity_id": "light.ceiling", "rgb_color": [255, 59, 48]}
+    assert position[0].data == {"entity_id": "cover.living", "position": 25}
+    assert volume[0].data == {"entity_id": "media_player.living", "volume_level": 0.8}
     assert toggle[0].data == {"entity_id": "light.ceiling"}
     assert turn_on[0].data == {"entity_id": "light.ceiling", "brightness_pct": 30}
     assert set_temperature[0].data == {"entity_id": "climate.living", "temperature": 21.5}
@@ -386,7 +402,7 @@ async def test_predefined_widgets(hass: HomeAssistant, display_sim) -> None:
     await display_sim.control("room", "set", 3)
     await display_sim.control("blind", "stop")
     await wait_for(lambda: stop)
-    assert len(stop) == 1 and len(turn_on) == 1 and len(set_temperature) == 1
+    assert len(stop) == 1 and len(turn_on) == 2 and len(set_temperature) == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -397,3 +413,45 @@ async def test_generated_predefined_widgets(hass: HomeAssistant) -> None:
     types = [w["type"] for w in layout["pages"][0]["widgets"]]
     assert types == ["light", "thermostat", "cover", "weather", "media", "energy", "switch", "button"]
     assert all("action" not in w for w in layout["pages"][0]["widgets"][:7])
+    assert layout["pages"][0]["widgets"][7]["icon"] == "mdi:palette", "buttons get their icon in the layout"
+
+
+async def test_layout_editor_websocket(hass: HomeAssistant, hass_ws_client, display_sim) -> None:
+    """The layout editor of the overview page: read the layout of the device, store an edited one."""
+    entry = await setup_display(hass, display_sim)
+    await wait_for(lambda: get_display_sync(hass, entry.entry_id).layout is not None)
+    client = await hass_ws_client(hass)
+
+    await client.send_json_auto_id({"type": "wb_smarthome/devices"})
+    assert (await client.receive_json())["result"]["devices"][0]["display"] is True
+
+    await client.send_json_auto_id({"type": "wb_smarthome/display_get", "entry_id": entry.entry_id})
+    result = (await client.receive_json())["result"]
+    assert "version" not in result["layout"]
+    assert widgets(result["layout"])["desk"]["source"]["openhab"] == "Desk_Light"
+    assert result["widgets"]["thermostat"]["fields"][:2] == ["current", "target"]
+    assert result["info"]["max_grid"] == 8 and result["actions"] == ["toggle", "press", "page"]
+
+    edited = copy.deepcopy(result["layout"])
+    page = edited["pages"][0]
+    page["widgets"] = [w for w in page["widgets"] if w["id"] != "oh_only"]
+    page["widgets"].append({"id": "room", "type": "climate", "col": 0, "row": 2, "icon": "mdi:sofa",
+                            "source": {"homeassistant": {"temperature": "sensor.office_temperature"}}})
+    desk = next(w for w in page["widgets"] if w["id"] == "desk")
+    desk["source"] = {"homeassistant": "light.lamp"}  # the editor only sends its own source
+    await client.send_json_auto_id({"type": "wb_smarthome/display_save", "entry_id": entry.entry_id, "layout": edited})
+    response = await client.receive_json()
+    assert response["success"], response
+    stored = widgets(display_sim.display_layout)
+    assert stored["room"]["icon"] == "mdi:sofa"
+    assert stored["desk"]["source"] == {"openhab": "Desk_Light", "homeassistant": "light.lamp"}, "openHAB kept"
+    await wait_for(lambda: display_sim.display_values.get("room", {}).get("state") == "21.5")
+
+    bad = copy.deepcopy(edited)
+    bad["pages"][0]["widgets"][0]["col"] = 9
+    await client.send_json_auto_id({"type": "wb_smarthome/display_save", "entry_id": entry.entry_id, "layout": bad})
+    response = await client.receive_json()
+    assert response["error"]["code"] == "invalid_layout" and "col" in response["error"]["message"]
+
+    await client.send_json_auto_id({"type": "wb_smarthome/display_get", "entry_id": "nope"})
+    assert (await client.receive_json())["error"]["code"] == "not_display"

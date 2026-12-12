@@ -1,0 +1,165 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>display editor test</title>
+<!-- Browser test of frontend/wb-display-editor.js with a fake Home Assistant (tests/test_frontend.py).
+     The result is written as JSON into #result. ?show=1 stops after building a layout (screenshot). -->
+<body style="margin:0">
+<pre id="result">running</pre>
+<script type="module">
+import "../../custom_components/wb_smarthome/frontend/wb-display-editor.js";
+
+const CATALOG = {
+  clock: { fields: [], controls: [] }, tile: { fields: ["state"], controls: [] }, sensor: { fields: ["state"], controls: [] },
+  text: { fields: ["state"], controls: [] }, button: { fields: [], controls: [] },
+  light: { fields: ["state", "brightness", "color"], controls: ["toggle", "set", "color"] },
+  thermostat: { fields: ["current", "target", "mode", "action", "min", "max", "step", "modes"], controls: ["set", "mode"] },
+  climate: { fields: ["temperature", "humidity", "co2"], controls: [] },
+};
+const stored = { home: "home", pages: [{ id: "home", title: "Wohnzimmer", grid: { cols: 4, rows: 3 }, widgets: [
+  { id: "desk", type: "light", label: "Schreibtisch", col: 0, row: 0, source: { homeassistant: "light.desk", openhab: "Desk_Light" } },
+] }] };
+const calls = [];
+let reject = null;
+const hass = {
+  language: "de",
+  states: {
+    "light.desk": { attributes: { friendly_name: "Schreibtisch" } },
+    "sensor.living_t": { attributes: { friendly_name: "Temperatur Wohnzimmer" } },
+    "sensor.living_h": { attributes: { friendly_name: "Luftfeuchte Wohnzimmer" } },
+    "climate.living": { attributes: { friendly_name: "Heizung" } },
+  },
+  async callWS(msg) {
+    calls.push(JSON.parse(JSON.stringify(msg)));
+    if (msg.type === "wb_smarthome/display_get") {
+      return { layout: stored, info: { max_grid: 8, width: 1280, height: 800, max_pages: 16, max_widgets_per_page: 24 },
+               widgets: CATALOG, actions: ["toggle", "press", "page"] };
+    }
+    if (msg.type === "wb_smarthome/display_save") {
+      if (reject) throw { message: reject };
+      return { layout: msg.layout };
+    }
+    throw { message: "unknown " + msg.type };
+  },
+};
+
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const editor = document.createElement("wb-display-editor");
+editor.hass = hass;
+editor.entryId = "e1";
+editor.name = "Tegulo Flur";
+let closed = 0;
+editor.addEventListener("close", () => closed++);
+document.body.prepend(editor);
+
+const root = () => editor.shadowRoot;
+const $ = (sel) => root().querySelector(sel);
+const checks = [];
+const check = (ok, what) => checks.push({ ok: !!ok, what });
+function setValue(sel, value) {
+  const el = $(sel);
+  el.value = value;
+  el.dispatchEvent(new Event("change"));
+}
+function pointer(el, type, x, y) {
+  el.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1 }));
+}
+function drag(el, dx, dy, handle) {
+  const r = (handle || el).getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  pointer(handle || el, "pointerdown", x, y);
+  for (let i = 1; i <= 5; i++) pointer(el, "pointermove", x + (dx * i) / 5, y + (dy * i) / 5);
+  pointer(el, "pointerup", x + dx, y + dy);
+}
+
+try {
+  await tick(100);
+  check($(".widget[data-id=desk]"), "stored widget shown");
+  check($(".tab.active")?.textContent.includes("Wohnzimmer"), "page tab with its title");
+  check($("#save").disabled, "nothing to save yet");
+
+  // add a widget in a free cell, make it a thermostat with an entity per field
+  $(".cell[data-col='2'][data-row='1']").click();
+  await tick();
+  check($(".widget.selected"), "new widget selected");
+  setValue("#type", "thermostat");
+  await tick();
+  root().querySelector("input[name=mode][value=fields]").click();
+  root().querySelector("input[name=mode][value=fields]").dispatchEvent(new Event("change"));
+  await tick();
+  setValue("input[data-field=current]", "sensor.living_t");
+  await tick();
+  setValue("input[data-field=target]", "climate.living");
+  await tick();
+  setValue("#label", "Heizung");
+  await tick();
+  setValue("#icon", "radiator");
+  await tick();
+
+  // move the light one cell to the right, then make it two rows high
+  const canvas = $("#canvas").getBoundingClientRect();
+  const cw = canvas.width / 4, ch = canvas.height / 3;
+  drag($(".widget[data-id=desk]"), cw, 0);
+  await tick();
+  const desk = $(".widget[data-id=desk]");
+  drag(desk, 0, ch, desk.querySelector(".resize"));
+  await tick();
+  // a move onto another widget is refused
+  drag($(".widget[data-id=desk]"), cw, ch);
+  await tick();
+  check($(".error")?.textContent.includes("belegt"), "overlap refused: " + ($(".error")?.textContent || "-"));
+
+  // second page, light shows the entity in the properties
+  $("#add-page").click();
+  await tick();
+  setValue("#page-title", "Küche");
+  await tick();
+  check(root().querySelectorAll(".tab[data-page]").length === 2, "two pages");
+  check(!$("#save").disabled && $(".dirty"), "unsaved changes shown");
+
+  if (new URLSearchParams(location.search).get("show")) {
+    root().querySelector(".tab[data-page='0']").click();
+    await tick();
+    $(".widget[data-id^=tile] .wlabel")?.click();
+    const w = $(".widget:not([data-id=desk])");
+    pointer(w, "pointerdown", 1, 1); pointer(w, "pointerup", 1, 1);
+    await tick();
+    document.getElementById("result").textContent = "shown";
+  } else {
+    $("#save").click();
+    await tick(100);
+    const saved = calls.filter((c) => c.type === "wb_smarthome/display_save").pop()?.layout;
+    const ws = Object.fromEntries(saved.pages.flatMap((p) => p.widgets).map((w) => [w.id, w]));
+    check(saved.pages.length === 2 && saved.pages[1].title === "Küche", "pages saved");
+    check(ws.desk.col === 1 && ws.desk.row === 0 && ws.desk.row_span === 2 && !ws.desk.col_span, "light moved and resized: " + JSON.stringify(ws.desk));
+    check(ws.desk.source.openhab === "Desk_Light" && ws.desk.source.homeassistant === "light.desk", "openHAB source kept");
+    const t = Object.values(ws).find((w) => w.type === "thermostat");
+    check(t && t.col === 2 && t.row === 1 && t.label === "Heizung" && t.icon === "mdi:radiator", "thermostat placed: " + JSON.stringify(t));
+    check(t && JSON.stringify(t.source) === JSON.stringify({ homeassistant: { current: "sensor.living_t", target: "climate.living" } }),
+      "entity per field: " + JSON.stringify(t?.source));
+    check($(".message")?.textContent.includes("gespeichert") && $("#save").disabled, "saved");
+
+    // the device refuses: the reason is shown, nothing is lost
+    reject = "widget 'x': outside the 4x3 grid";
+    setValue("#page-title", "Wohnen");
+    await tick();
+    $("#save").click();
+    await tick(100);
+    check($(".error")?.textContent.includes("outside the 4x3 grid") && $(".dirty"), "error of the device shown");
+
+    // delete a widget (on the first page), back
+    root().querySelector(".tab[data-page='0']").click();
+    await tick();
+    pointer($(".widget[data-id=desk]"), "pointerdown", 1, 1);
+    pointer($(".widget[data-id=desk]"), "pointerup", 1, 1);
+    await tick();
+    $("#delete").click();
+    await tick();
+    check(!$(".widget[data-id=desk]"), "widget deleted");
+    $("#back").click();
+    check(closed === 1, "back closes the editor");
+    document.getElementById("result").textContent = JSON.stringify(checks);
+  }
+} catch (err) {
+  document.getElementById("result").textContent = JSON.stringify([...checks, { ok: false, what: "exception: " + err + " " + err.stack }]);
+}
+</script>

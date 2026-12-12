@@ -9,6 +9,10 @@ integration and talks to Home Assistant over these WebSocket commands
     wb_smarthome/reboot        {entry_id}   Sys.Reboot
     wb_smarthome/clear_queue   {entry_id}   drop the commands queued for a sleeping device
     wb_smarthome/reload        {entry_id}   reload the config entry
+    wb_smarthome/display_get   {entry_id}   layout stored on a display, its limits and widget catalog
+    wb_smarthome/display_save  {entry_id, layout}   check and store an edited layout on the display
+
+The layout editor of a display (frontend/wb-display-editor.js) is a view of the same page.
 """
 
 from __future__ import annotations
@@ -28,7 +32,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import async_get_integration
 
 from .const import CONF_HUB_TOKEN, DOMAIN, safe_url
-from .lib.wb_smarthome import WbSmarthomeDevice, WbSmarthomeError
+from .display_sync import check_config, get_display_sync, normalize_layout
+from .lib.wb_smarthome import RpcError, WbSmarthomeDevice, WbSmarthomeError
+from .lib.wb_smarthome.display import ACTIONS, MAX_GRID, WIDGETS, LayoutError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,7 +50,8 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
     if data.get(DATA_PANEL):
         return
     data[DATA_PANEL] = True
-    for command in (ws_devices, ws_device_status, ws_reboot, ws_clear_queue, ws_reload):
+    for command in (ws_devices, ws_device_status, ws_reboot, ws_clear_queue, ws_reload, ws_display_get,
+                    ws_display_save):
         websocket_api.async_register_command(hass, command)
 
     if "frontend" not in hass.config.components:
@@ -82,6 +89,7 @@ def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
         "port": entry.data.get(CONF_PORT),
         "hub": bool(entry.data.get(CONF_HUB_TOKEN)),
         "device_id": None,
+        "display": False,
     }
     if device is None or device.info is None:
         return summary
@@ -105,6 +113,7 @@ def _device_summary(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
             "sw_version": info.sw_version,
             "mac": info.mac,
             "web_ui": safe_url(info.configuration_url) or f"http://{device.host}{'' if port == 80 else f':{port}'}/",
+            "display": bool((sync := get_display_sync(hass, entry.entry_id)) and sync.info),
             "connected": device.connected,
             "available": device.available,
             "sleep": info.sleep,
@@ -192,3 +201,51 @@ async def ws_reload(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         return
     await hass.config_entries.async_reload(entry.entry_id)
     connection.send_result(msg["id"])
+
+
+# ---------------------------------------------------------------------------
+# Layout editor of a display
+# ---------------------------------------------------------------------------
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/display_get", vol.Required("entry_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_display_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    sync = get_display_sync(hass, msg["entry_id"])
+    if sync is None or sync.info is None:
+        connection.send_error(msg["id"], "not_display", "Not a display, or not connected yet")
+        return
+    info = sync.info
+    catalog = info.get("widgets") or {name: {"fields": list(w["fields"]), "controls": list(w["controls"])}
+                                      for name, w in WIDGETS.items()}
+    connection.send_result(msg["id"], {
+        "layout": {k: v for k, v in (sync.layout or {}).items() if k != "version"},
+        "info": {k: info.get(k) for k in ("kind", "touch", "width", "height", "max_pages", "max_widgets_per_page",
+                                          "max_grid", "board") if k in info} | {"max_grid": info.get("max_grid", MAX_GRID)},
+        "widgets": catalog,
+        "actions": list(info.get("actions") or ACTIONS),
+    })
+
+
+@websocket_api.websocket_command({vol.Required("type"): "wb_smarthome/display_save", vol.Required("entry_id"): str,
+                                  vol.Required("layout"): dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_display_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    sync = get_display_sync(hass, msg["entry_id"])
+    if sync is None:
+        connection.send_error(msg["id"], "not_display", "Not a display")
+        return
+    layout = normalize_layout(msg["layout"])
+    try:
+        check_config(hass, layout, sync.info)
+        await sync.async_write_layout(layout)
+    except LayoutError as err:
+        connection.send_error(msg["id"], "invalid_layout", str(err))
+        return
+    except RpcError as err:
+        connection.send_error(msg["id"], "invalid_layout", err.message)
+        return
+    except WbSmarthomeError as err:
+        connection.send_error(msg["id"], "device_error", str(err))
+        return
+    connection.send_result(msg["id"], {"layout": {k: v for k, v in (sync.layout or {}).items() if k != "version"}})
