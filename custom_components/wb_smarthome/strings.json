@@ -105,7 +105,7 @@
       },
       "display_layout": {
         "title": "Display: layout",
-        "description": "The layout as stored on the device: pages with a grid (`grid` with `cols` and `rows`, up to 8 x 8) and widgets (`clock`, `tile`, `sensor`, `text`, `button`) with `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` with `target_page`) and `source` with `homeassistant: <entity id>` (short: `entity_id`). Sources of other systems (openHAB) on the same display are kept.",
+        "description": "The layout as stored on the device: pages with a grid (`grid` with `cols` and `rows`, up to 8 x 8) and widgets (`clock`, `tile`, `sensor`, `text`, `button`) with `col`, `row`, `col_span`, `row_span`, optional `label`, `action` (`toggle`, `press`, `page` with `target_page`) and `source` with `homeassistant` set to the entity ID (short: `entity_id`). Sources of other systems (openHAB) on the same display are kept.",
         "data": {
           "layout": "Layout"
         }
